@@ -52,6 +52,9 @@ Start with a 14-day full-featured free trial. After the trial, unlock SuperCaptu
 
 Subscriptions renew automatically unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in System Settings > Apple Account > Subscriptions.
 
+Terms of Use (Apple Standard EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+Privacy Policy: https://kaylaoneal.github.io/SuperCapture/privacy.html
+
 ## What's New (1.0.0)
 Initial release of SuperCapture for macOS: ScreenCaptureKit capture pipeline, non-activating floating reference panels, retained-mode annotation studio, Vision OCR and QR decoding, capture history replay, and StoreKit 2 Pro plans.
 

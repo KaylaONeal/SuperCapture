@@ -50,6 +50,9 @@ SuperCapture 把截屏重做为 macOS 上的轻量化屏上工作区。以原生
 
 订阅将在当前周期结束前至少 24 小时自动续费，您可随时在「系统设置 > Apple 账户 > 订阅」中管理或取消。
 
+使用条款（Apple 标准 EULA）：https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+隐私政策：https://kaylaoneal.github.io/SuperCapture/privacy.html
+
 ## 本版本更新内容（1.0.0）
 SuperCapture macOS 首发版本：ScreenCaptureKit 截屏管线、跨全屏非激活悬浮贴图与分组独奏、保留模式可复编辑标注与白板、本地 Vision OCR 与二维码识别、历史回放与 StoreKit 2 Pro 方案。
 

@@ -44,6 +44,9 @@ SuperCapture 將截圖重新打造成 macOS 上的輕量級螢幕參考工作台
 
 訂閱將在目前週期結束前至少 24 小時自動續訂，您可隨時於「系統設定 > Apple 帳號 > 訂閱項目」中管理或取消。
 
+使用條款（Apple 標準 EULA）：https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+隱私權政策：https://kaylaoneal.github.io/SuperCapture/privacy.html
+
 ## 本版本更新內容（1.0.0）
 SuperCapture macOS 首發版本：ScreenCaptureKit 截圖管線、跨全螢幕非啟用懸浮貼圖、保留模式無損標註與白板、離線 Vision OCR 與 QR Code 解碼，以及 StoreKit 2 Pro 方案。
 
