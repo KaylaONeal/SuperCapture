@@ -57,7 +57,6 @@
 		BD0ABF794F9516D460F889A1 /* FloatingPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75B7276E8AE2F94114F7AC86 /* FloatingPanelWindow.swift */; };
 		C3450089674C9CD3FC6C6C42 /* PermissionsGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 453042DA953D638A97CEE55A /* PermissionsGuideView.swift */; };
 		C734C43EF205A3311A69F673 /* MagnifierLoupeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CAAC4534C6418F288CC2648 /* MagnifierLoupeView.swift */; };
-		D0155E169ADCC4633D65898F /* SuperCapture.storekit in Resources */ = {isa = PBXBuildFile; fileRef = 8336CD74FF52F28F2EC8AB9D /* SuperCapture.storekit */; };
 		D2A91342B634C428AA53164C /* SuperCaptureCore in Frameworks */ = {isa = PBXBuildFile; productRef = 293DA399147DCDB902B342B0 /* SuperCaptureCore */; };
 		E208B17D3F4288F5FF3E8005 /* SecurityScopedSaveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62C03B745700BC87CAC7F7D2 /* SecurityScopedSaveService.swift */; };
 		E3E79AFD89252E7F68590EB5 /* AnnotationCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70F084F46B0AE6019B3DB4B /* AnnotationCanvasView.swift */; };
@@ -102,7 +101,6 @@
 		6BB6C8AE7D5449AE369FEFB6 /* MenuBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarController.swift; sourceTree = "<group>"; };
 		75B7276E8AE2F94114F7AC86 /* FloatingPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPanelWindow.swift; sourceTree = "<group>"; };
 		812EF7F2F4618F6B8B690A49 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
-		8336CD74FF52F28F2EC8AB9D /* SuperCapture.storekit */ = {isa = PBXFileReference; path = SuperCapture.storekit; sourceTree = "<group>"; };
 		84792C09CBAD6A5225DC99B3 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
 		91C48F2395DDB0A723CAB0B2 /* CarbonHotkeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbonHotkeyManager.swift; sourceTree = "<group>"; };
 		9BD7965E779EE6622E0281BF /* DirectCapabilityProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectCapabilityProvider.swift; sourceTree = "<group>"; };
@@ -299,7 +297,6 @@
 			children = (
 				6B97042B5C26E28623734AF7 /* Assets.xcassets */,
 				1656261155FF7D4B7F1908DB /* PrivacyInfo.xcprivacy */,
-				8336CD74FF52F28F2EC8AB9D /* SuperCapture.storekit */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -473,7 +470,6 @@
 			files = (
 				39F22AA8FC66E78D83DDBAF7 /* Assets.xcassets in Resources */,
 				88634E019E3687BAB347A24E /* PrivacyInfo.xcprivacy in Resources */,
-				D0155E169ADCC4633D65898F /* SuperCapture.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -752,6 +748,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = "arm64 x86_64";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -800,6 +797,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
