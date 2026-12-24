@@ -17,7 +17,7 @@ TEAM_ID = "76F7XS4UG9"
 BUNDLE_ID = "io.github.kaylaoneal.SuperCapture.direct"
 DEV_ID_IDENTITY = "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
 RELEASE_LOCK = pathlib.Path.home() / ".config/yxh-release/release.lock"
-APPLE_ACCOUNT = pathlib.Path.home() / ".config/apple-release/account.json"
+ASC_LAUNCHER = pathlib.Path.home() / ".config/apple-release/bin/asc-infra.py"
 VERSION = "1.0.0"
 
 
@@ -84,27 +84,33 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def notarize_file(artifact_path: pathlib.Path) -> dict:
-    account = json.loads(APPLE_ACCOUNT.read_text(encoding="utf-8"))
+    if not (ASC_LAUNCHER.is_file() and not ASC_LAUNCHER.is_symlink()):
+        raise RuntimeError("Managed ASC launcher unavailable on Air")
     cmd = [
-        "/usr/bin/xcrun",
-        "notarytool",
+        sys.executable,
+        "-I",
+        str(ASC_LAUNCHER),
+        "notarization",
         "submit",
+        "--file",
         str(artifact_path),
-        "--key",
-        account["private_key_path"],
-        "--key-id",
-        account["key_id"],
-        "--issuer",
-        account["issuer_id"],
         "--wait",
-        "--output-format",
+        "--poll-interval",
+        "10s",
+        "--timeout",
+        "30m",
+        "--output",
         "json",
     ]
     raw = run(cmd, capture=True)
     data = json.loads(raw)
-    if data.get("status") != "Accepted":
+    node = data.get("data", data)
+    attrs = node.get("attributes", node)
+    status = attrs.get("status")
+    sub_id = node.get("id") or data.get("id")
+    if status != "Accepted":
         raise RuntimeError(f"Notarization failed: {json.dumps(data)}")
-    return {"id": data.get("id"), "status": data.get("status"), "message": data.get("message")}
+    return {"id": sub_id, "status": status}
 
 
 def main():
