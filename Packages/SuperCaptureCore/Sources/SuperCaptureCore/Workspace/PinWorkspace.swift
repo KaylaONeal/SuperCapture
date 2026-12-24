@@ -1,0 +1,546 @@
+import Foundation
+
+public enum PinThumbnailMode: Codable, Hashable, Sendable {
+    case none
+    case fixed(DisplaySize)
+    case free(DisplaySize)
+}
+
+public enum PinContent: Codable, Hashable, Sendable {
+    case image(
+        imageData: Data,
+        logicalSize: DisplaySize,
+        scaleFactor: ScaleFactor,
+        colorGamut: ColorGamut,
+        nodes: [AnnotationNode],
+        presentation: CanvasPresentation
+    )
+    case colorCard(color: ManagedColor, label: String)
+    case textCard(text: String, fontSize: Double)
+
+    public var presentation: CanvasPresentation? {
+        if case let .image(_, _, _, _, _, presentation) = self {
+            return presentation
+        }
+        return nil
+    }
+}
+
+public struct PinItem: Identifiable, Codable, Hashable, Sendable {
+    public static let minZoom: Double = 0.1
+    public static let maxZoom: Double = 8.0
+    public static let minOpacity: Double = 0.1
+    public static let maxOpacity: Double = 1.0
+
+    public let id: UUID
+    public var groupID: UUID
+    public var content: PinContent
+    public var frame: PointRect
+    public var zoom: Double
+    public var opacity: Double
+    public var rotationQuarterTurns: Int
+    public var mirroredHorizontally: Bool
+    public var mirroredVertically: Bool
+    public var isTopmost: Bool
+    public var isVisible: Bool
+    public var isClickThrough: Bool
+    public var thumbnailMode: PinThumbnailMode
+    public var alphaBackground: AlphaBackgroundMode
+    public var sourceWindowID: UInt32?
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        groupID: UUID,
+        content: PinContent,
+        frame: PointRect,
+        zoom: Double = 1.0,
+        opacity: Double = 1.0,
+        rotationQuarterTurns: Int = 0,
+        mirroredHorizontally: Bool = false,
+        mirroredVertically: Bool = false,
+        isTopmost: Bool = true,
+        isVisible: Bool = true,
+        isClickThrough: Bool = false,
+        thumbnailMode: PinThumbnailMode = .none,
+        alphaBackground: AlphaBackgroundMode = .checkerboard,
+        sourceWindowID: UInt32? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.groupID = groupID
+        self.content = content
+        self.frame = frame
+        self.zoom = Self.clampedZoom(zoom)
+        self.opacity = Self.clampedOpacity(opacity)
+        self.rotationQuarterTurns = Self.normalizedQuarterTurns(rotationQuarterTurns)
+        self.mirroredHorizontally = mirroredHorizontally
+        self.mirroredVertically = mirroredVertically
+        self.isTopmost = isTopmost
+        self.isVisible = isVisible
+        self.isClickThrough = isClickThrough
+        self.thumbnailMode = thumbnailMode
+        self.alphaBackground = alphaBackground
+        self.sourceWindowID = sourceWindowID
+        self.createdAt = createdAt
+    }
+
+    public var isGrayscale: Bool {
+        content.presentation?.grayscale ?? false
+    }
+
+    public var isColorInverted: Bool {
+        content.presentation?.colorInverted ?? false
+    }
+
+    public var cropRect: PixelRect? {
+        content.presentation?.cropRect
+    }
+
+    public var effectiveDisplaySize: DisplaySize {
+        switch thumbnailMode {
+        case .none:
+            return DisplaySize(width: frame.size.width * zoom, height: frame.size.height * zoom)
+        case let .fixed(size), let .free(size):
+            return size
+        }
+    }
+
+    static func clampedZoom(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(max(value, minZoom), maxZoom)
+    }
+
+    static func clampedOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(max(value, minOpacity), maxOpacity)
+    }
+
+    static func normalizedQuarterTurns(_ value: Int) -> Int {
+        ((value % 4) + 4) % 4
+    }
+}
+
+public struct PinGroup: Identifiable, Codable, Hashable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var isVisible: Bool
+    public var accentHex: String
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isVisible: Bool = true,
+        accentHex: String = "#2E7CF6"
+    ) {
+        self.id = id
+        self.name = name
+        self.isVisible = isVisible
+        self.accentHex = accentHex
+    }
+}
+
+public struct SoloSnapshot: Codable, Hashable, Sendable {
+    public let soloPinID: UUID
+    public let priorPinVisibility: [UUID: Bool]
+    public let priorGroupVisibility: [UUID: Bool]
+
+    public init(
+        soloPinID: UUID,
+        priorPinVisibility: [UUID: Bool],
+        priorGroupVisibility: [UUID: Bool]
+    ) {
+        self.soloPinID = soloPinID
+        self.priorPinVisibility = priorPinVisibility
+        self.priorGroupVisibility = priorGroupVisibility
+    }
+}
+
+public struct PinWorkspaceState: Codable, Hashable, Sendable {
+    public let defaultGroupID: UUID
+    public var groups: [PinGroup]
+    public var pins: [PinItem]
+    public var selectedPinIDs: Set<UUID>
+    public var soloSnapshot: SoloSnapshot?
+
+    public init(
+        defaultGroupID: UUID = UUID(),
+        groups: [PinGroup]? = nil,
+        pins: [PinItem] = [],
+        selectedPinIDs: Set<UUID> = [],
+        soloSnapshot: SoloSnapshot? = nil
+    ) {
+        self.defaultGroupID = defaultGroupID
+        var resolvedGroups = groups ?? [PinGroup(id: defaultGroupID, name: "Default", isVisible: true, accentHex: "#2E7CF6")]
+        if !resolvedGroups.contains(where: { $0.id == defaultGroupID }) {
+            resolvedGroups.insert(PinGroup(id: defaultGroupID, name: "Default", isVisible: true, accentHex: "#2E7CF6"), at: 0)
+        }
+        self.groups = resolvedGroups
+        self.pins = pins
+        let validIDs = Set(pins.map(\.id))
+        self.selectedPinIDs = selectedPinIDs.intersection(validIDs)
+        self.soloSnapshot = soloSnapshot
+    }
+
+    public var activeSoloPinID: UUID? {
+        soloSnapshot?.soloPinID
+    }
+
+    public func pin(id: UUID) -> PinItem? {
+        pins.first(where: { $0.id == id })
+    }
+
+    public func group(id: UUID) -> PinGroup? {
+        groups.first(where: { $0.id == id })
+    }
+
+    public func pins(inGroup groupID: UUID) -> [PinItem] {
+        pins.filter { $0.groupID == groupID }
+    }
+
+    public func isEffectivelyVisible(pinID: UUID) -> Bool {
+        guard let pin = pin(id: pinID),
+              let group = group(id: pin.groupID) else {
+            return false
+        }
+        return pin.isVisible && group.isVisible
+    }
+}
+
+public enum PinWorkspaceAction: Hashable, Sendable {
+    case addPin(PinItem)
+    case removePins(Set<UUID>)
+    case movePin(id: UUID, origin: DisplayPoint)
+    case resizePin(id: UUID, size: DisplaySize)
+    case setZoom(id: UUID, zoom: Double)
+    case setOpacity(id: UUID, opacity: Double)
+    case adjustOpacity(ids: Set<UUID>, delta: Double)
+    case rotate90(ids: Set<UUID>, clockwise: Bool)
+    case mirrorHorizontal(ids: Set<UUID>)
+    case mirrorVertical(ids: Set<UUID>)
+    case toggleTopmost(ids: Set<UUID>)
+    case toggleClickThrough(ids: Set<UUID>)
+    case setThumbnailMode(ids: Set<UUID>, mode: PinThumbnailMode)
+    case toggleGrayscale(ids: Set<UUID>)
+    case toggleColorInvert(ids: Set<UUID>)
+    case setAlphaBackground(ids: Set<UUID>, mode: AlphaBackgroundMode)
+    case cropPin(id: UUID, cropRect: PixelRect?)
+    case updateColorCard(id: UUID, color: ManagedColor, label: String)
+    case updateTextCard(id: UUID, text: String, fontSize: Double)
+    case createGroup(id: UUID, name: String, accentHex: String)
+    case renameGroup(id: UUID, name: String)
+    case deleteGroup(id: UUID, movePinsToDefault: Bool)
+    case movePins(ids: Set<UUID>, toGroup: UUID)
+    case toggleGroupVisibility(id: UUID)
+    case toggleSolo(pinID: UUID)
+    case selectPins(Set<UUID>)
+    case togglePinSelection(UUID)
+    case clearSelection
+
+    public static func createGroup(name: String, accentHex: String = "#2E7CF6") -> PinWorkspaceAction {
+        .createGroup(id: UUID(), name: name, accentHex: accentHex)
+    }
+}
+
+public enum PinWorkspaceReducer {
+    public static func reducing(_ state: PinWorkspaceState, action: PinWorkspaceAction) -> PinWorkspaceState {
+        var next = state
+        reduce(&next, action: action)
+        return next
+    }
+
+    public static func reduce(_ state: inout PinWorkspaceState, action: PinWorkspaceAction) {
+        switch action {
+        case var .addPin(pin):
+            if !state.groups.contains(where: { $0.id == pin.groupID }) {
+                pin.groupID = state.defaultGroupID
+            }
+            if let existingIndex = state.pins.firstIndex(where: { $0.id == pin.id }) {
+                state.pins[existingIndex] = pin
+            } else {
+                state.pins.append(pin)
+            }
+
+        case let .removePins(ids):
+            removePins(ids, in: &state)
+
+        case let .movePin(id, origin):
+            mutatePin(id, in: &state) { pin in
+                pin.frame.origin = origin
+            }
+
+        case let .resizePin(id, size):
+            mutatePin(id, in: &state) { pin in
+                pin.frame.size = DisplaySize(width: max(1, size.width), height: max(1, size.height))
+            }
+
+        case let .setZoom(id, zoom):
+            mutatePin(id, in: &state) { pin in
+                pin.zoom = PinItem.clampedZoom(zoom)
+            }
+
+        case let .setOpacity(id, opacity):
+            mutatePin(id, in: &state) { pin in
+                pin.opacity = PinItem.clampedOpacity(opacity)
+            }
+
+        case let .adjustOpacity(ids, delta):
+            mutatePins(ids, in: &state) { pin in
+                pin.opacity = PinItem.clampedOpacity(pin.opacity + delta)
+            }
+
+        case let .rotate90(ids, clockwise):
+            let step = clockwise ? 1 : -1
+            mutatePins(ids, in: &state) { pin in
+                pin.rotationQuarterTurns = PinItem.normalizedQuarterTurns(pin.rotationQuarterTurns + step)
+            }
+
+        case let .mirrorHorizontal(ids):
+            mutatePins(ids, in: &state) { pin in
+                pin.mirroredHorizontally.toggle()
+            }
+
+        case let .mirrorVertical(ids):
+            mutatePins(ids, in: &state) { pin in
+                pin.mirroredVertically.toggle()
+            }
+
+        case let .toggleTopmost(ids):
+            mutatePins(ids, in: &state) { pin in
+                pin.isTopmost.toggle()
+            }
+
+        case let .toggleClickThrough(ids):
+            mutatePins(ids, in: &state) { pin in
+                pin.isClickThrough.toggle()
+            }
+
+        case let .setThumbnailMode(ids, mode):
+            mutatePins(ids, in: &state) { pin in
+                pin.thumbnailMode = mode
+            }
+
+        case let .toggleGrayscale(ids):
+            mutateImagePresentation(ids, in: &state) { presentation in
+                presentation.grayscale.toggle()
+            }
+
+        case let .toggleColorInvert(ids):
+            mutateImagePresentation(ids, in: &state) { presentation in
+                presentation.colorInverted.toggle()
+            }
+
+        case let .setAlphaBackground(ids, mode):
+            mutatePins(ids, in: &state) { pin in
+                pin.alphaBackground = mode
+                if case .image(let data, let size, let scale, let gamut, let nodes, var presentation) = pin.content {
+                    presentation.alphaBackground = mode
+                    pin.content = .image(
+                        imageData: data,
+                        logicalSize: size,
+                        scaleFactor: scale,
+                        colorGamut: gamut,
+                        nodes: nodes,
+                        presentation: presentation
+                    )
+                }
+            }
+
+        case let .cropPin(id, cropRect):
+            mutatePin(id, in: &state) { pin in
+                guard case .image(let data, let size, let scale, let gamut, let nodes, var presentation) = pin.content else {
+                    return
+                }
+                if let cropRect {
+                    let bounds = DisplayCoordinateSpace.toPixelSize(size, scale: scale)
+                    let clamped = clampedCropRect(cropRect, within: bounds)
+                    guard !clamped.isEmpty else { return }
+                    presentation.cropRect = clamped
+                } else {
+                    presentation.cropRect = nil
+                }
+                pin.content = .image(
+                    imageData: data,
+                    logicalSize: size,
+                    scaleFactor: scale,
+                    colorGamut: gamut,
+                    nodes: nodes,
+                    presentation: presentation
+                )
+            }
+
+        case let .updateColorCard(id, color, label):
+            mutatePin(id, in: &state) { pin in
+                guard case .colorCard = pin.content else { return }
+                pin.content = .colorCard(color: color, label: label)
+            }
+
+        case let .updateTextCard(id, text, fontSize):
+            mutatePin(id, in: &state) { pin in
+                guard case .textCard = pin.content else { return }
+                pin.content = .textCard(text: text, fontSize: min(max(fontSize, 8), 160))
+            }
+
+        case let .createGroup(id, name, accentHex):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !state.groups.contains(where: { $0.id == id }) else {
+                return
+            }
+            state.groups.append(PinGroup(id: id, name: trimmed, isVisible: true, accentHex: accentHex))
+
+        case let .renameGroup(id, name):
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let index = state.groups.firstIndex(where: { $0.id == id }) else {
+                return
+            }
+            state.groups[index].name = trimmed
+
+        case let .deleteGroup(id, movePinsToDefault):
+            guard id != state.defaultGroupID,
+                  let groupIndex = state.groups.firstIndex(where: { $0.id == id }) else {
+                return
+            }
+            if movePinsToDefault {
+                for index in state.pins.indices where state.pins[index].groupID == id {
+                    state.pins[index].groupID = state.defaultGroupID
+                }
+            } else {
+                let idsInGroup = Set(state.pins.filter { $0.groupID == id }.map(\.id))
+                removePins(idsInGroup, in: &state)
+            }
+            state.groups.remove(at: groupIndex)
+
+        case let .movePins(ids, toGroup):
+            guard state.groups.contains(where: { $0.id == toGroup }) else { return }
+            mutatePins(ids, in: &state) { pin in
+                pin.groupID = toGroup
+            }
+
+        case let .toggleGroupVisibility(id):
+            guard let index = state.groups.firstIndex(where: { $0.id == id }) else { return }
+            state.groups[index].isVisible.toggle()
+
+        case let .toggleSolo(pinID):
+            handleToggleSolo(pinID: pinID, in: &state)
+
+        case let .selectPins(ids):
+            let existingIDs = Set(state.pins.map(\.id))
+            state.selectedPinIDs = ids.intersection(existingIDs)
+
+        case let .togglePinSelection(id):
+            guard state.pins.contains(where: { $0.id == id }) else { return }
+            if state.selectedPinIDs.contains(id) {
+                state.selectedPinIDs.remove(id)
+            } else {
+                state.selectedPinIDs.insert(id)
+            }
+
+        case .clearSelection:
+            state.selectedPinIDs.removeAll()
+        }
+    }
+
+    private static func removePins(_ ids: Set<UUID>, in state: inout PinWorkspaceState) {
+        guard !ids.isEmpty else { return }
+        let removedSoloPin = state.soloSnapshot.map { ids.contains($0.soloPinID) } ?? false
+        state.pins.removeAll { ids.contains($0.id) }
+        state.selectedPinIDs.subtract(ids)
+        if removedSoloPin, let snapshot = state.soloSnapshot {
+            restoreVisibility(from: snapshot, in: &state)
+            state.soloSnapshot = nil
+        }
+    }
+
+    private static func handleToggleSolo(pinID: UUID, in state: inout PinWorkspaceState) {
+        if let existing = state.soloSnapshot {
+            if existing.soloPinID == pinID {
+                restoreVisibility(from: existing, in: &state)
+                state.soloSnapshot = nil
+                return
+            }
+            guard let targetPin = state.pin(id: pinID) else { return }
+            restoreVisibility(from: existing, in: &state)
+            state.soloSnapshot = SoloSnapshot(
+                soloPinID: pinID,
+                priorPinVisibility: existing.priorPinVisibility,
+                priorGroupVisibility: existing.priorGroupVisibility
+            )
+            applySoloVisibility(for: targetPin, in: &state)
+            return
+        }
+
+        guard let targetPin = state.pin(id: pinID) else { return }
+        let priorPins = Dictionary(uniqueKeysWithValues: state.pins.map { ($0.id, $0.isVisible) })
+        let priorGroups = Dictionary(uniqueKeysWithValues: state.groups.map { ($0.id, $0.isVisible) })
+        state.soloSnapshot = SoloSnapshot(
+            soloPinID: pinID,
+            priorPinVisibility: priorPins,
+            priorGroupVisibility: priorGroups
+        )
+        applySoloVisibility(for: targetPin, in: &state)
+    }
+
+    private static func applySoloVisibility(for targetPin: PinItem, in state: inout PinWorkspaceState) {
+        for index in state.pins.indices {
+            state.pins[index].isVisible = (state.pins[index].id == targetPin.id)
+        }
+        if let groupIndex = state.groups.firstIndex(where: { $0.id == targetPin.groupID }) {
+            state.groups[groupIndex].isVisible = true
+        }
+    }
+
+    private static func restoreVisibility(from snapshot: SoloSnapshot, in state: inout PinWorkspaceState) {
+        for index in state.pins.indices {
+            if let wasVisible = snapshot.priorPinVisibility[state.pins[index].id] {
+                state.pins[index].isVisible = wasVisible
+            }
+        }
+        for index in state.groups.indices {
+            if let wasVisible = snapshot.priorGroupVisibility[state.groups[index].id] {
+                state.groups[index].isVisible = wasVisible
+            }
+        }
+    }
+
+    private static func mutatePin(_ id: UUID, in state: inout PinWorkspaceState, _ body: (inout PinItem) -> Void) {
+        guard let index = state.pins.firstIndex(where: { $0.id == id }) else { return }
+        body(&state.pins[index])
+    }
+
+    private static func mutatePins(_ ids: Set<UUID>, in state: inout PinWorkspaceState, _ body: (inout PinItem) -> Void) {
+        guard !ids.isEmpty else { return }
+        for index in state.pins.indices where ids.contains(state.pins[index].id) {
+            body(&state.pins[index])
+        }
+    }
+
+    private static func mutateImagePresentation(
+        _ ids: Set<UUID>,
+        in state: inout PinWorkspaceState,
+        _ body: (inout CanvasPresentation) -> Void
+    ) {
+        mutatePins(ids, in: &state) { pin in
+            guard case .image(let data, let size, let scale, let gamut, let nodes, var presentation) = pin.content else {
+                return
+            }
+            body(&presentation)
+            pin.content = .image(
+                imageData: data,
+                logicalSize: size,
+                scaleFactor: scale,
+                colorGamut: gamut,
+                nodes: nodes,
+                presentation: presentation
+            )
+        }
+    }
+
+    private static func clampedCropRect(_ rect: PixelRect, within bounds: PixelSize) -> PixelRect {
+        let minX = min(max(0, rect.origin.x), bounds.width)
+        let minY = min(max(0, rect.origin.y), bounds.height)
+        let maxX = min(max(minX, rect.origin.x + rect.size.width), bounds.width)
+        let maxY = min(max(minY, rect.origin.y + rect.size.height), bounds.height)
+        return PixelRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+}
