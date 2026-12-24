@@ -1,0 +1,133 @@
+name: SuperCapture
+options:
+  bundleIdPrefix: app.supercapture
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  SuperCaptureCore:
+    path: Packages/SuperCaptureCore
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_IDENTITY: "-"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+targets:
+  SuperCaptureMAS:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Apps/Shared
+      - path: Apps/MAS
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: Resources/Assets.xcassets
+      - path: Resources/SuperCapture.storekit
+    info:
+      path: Apps/MAS/Info.plist
+    entitlements:
+      path: Apps/MAS/SuperCaptureMAS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_NAME: SuperCapture
+        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.mas
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISTRIBUTION_MAS"
+        ENABLE_APP_SANDBOX: YES
+    dependencies:
+      - package: SuperCaptureCore
+        product: SuperCaptureCore
+      - sdk: ScreenCaptureKit.framework
+      - sdk: Carbon.framework
+      - sdk: Vision.framework
+      - sdk: StoreKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+
+  SuperCaptureDirect:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Apps/Shared
+      - path: Apps/Direct
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: Resources/Assets.xcassets
+    info:
+      path: Apps/Direct/Info.plist
+    entitlements:
+      path: Apps/Direct/SuperCaptureDirect.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.automation.apple-events: true
+    settings:
+      base:
+        PRODUCT_NAME: SuperCapture Direct
+        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.direct
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISTRIBUTION_DIRECT"
+        ENABLE_APP_SANDBOX: NO
+    dependencies:
+      - package: SuperCaptureCore
+        product: SuperCaptureCore
+      - target: supercapture
+        embed: false
+      - sdk: ScreenCaptureKit.framework
+      - sdk: Carbon.framework
+      - sdk: Vision.framework
+      - sdk: ApplicationServices.framework
+      - sdk: UniformTypeIdentifiers.framework
+    postBuildScripts:
+      - name: Embed CLI Binary
+        basedOnDependencyAnalysis: false
+        script: |
+          CLI_SRC="${BUILT_PRODUCTS_DIR}/supercapture"
+          CLI_DST="${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/supercapture"
+          if [ -f "${CLI_SRC}" ]; then
+            cp -f "${CLI_SRC}" "${CLI_DST}"
+            chmod +x "${CLI_DST}"
+          fi
+
+  supercapture:
+    type: tool
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: CLI/SuperCaptureCLI
+    settings:
+      base:
+        PRODUCT_NAME: supercapture
+        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.cli
+    dependencies:
+      - package: SuperCaptureCore
+        product: SuperCaptureCore
+
+schemes:
+  SuperCaptureMAS:
+    build:
+      targets:
+        SuperCaptureMAS: all
+    run:
+      config: Debug
+      storeKitConfiguration: Resources/SuperCapture.storekit
+  SuperCaptureDirect:
+    build:
+      targets:
+        SuperCaptureDirect: all
+        supercapture: all
+    run:
+      config: Debug

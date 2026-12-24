@@ -1,0 +1,2170 @@
+import AppKit
+import CoreGraphics
+import CoreText
+import SuperCaptureCore
+import SwiftUI
+
+public struct AnnotationActions: Sendable {
+    public let onPin: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onCopy: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onCopyAsFile: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onSave: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onQuickSave: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onShare: @MainActor (AnnotationDocument, CGImage?, NSView) -> Void
+    public let onSendToApp: @MainActor (AnnotationDocument, CGImage?, String) -> Void
+    public let onExtractOCR: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onDecodeQR: @MainActor (AnnotationDocument, CGImage?) -> Void
+    public let onRefreshSource: @MainActor (AnnotationDocument) -> Void
+    public let onClose: @MainActor () -> Void
+
+    public init(
+        onPin: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onCopy: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onCopyAsFile: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onSave: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onQuickSave: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onShare: @escaping @MainActor (AnnotationDocument, CGImage?, NSView) -> Void,
+        onSendToApp: @escaping @MainActor (AnnotationDocument, CGImage?, String) -> Void,
+        onExtractOCR: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onDecodeQR: @escaping @MainActor (AnnotationDocument, CGImage?) -> Void,
+        onRefreshSource: @escaping @MainActor (AnnotationDocument) -> Void,
+        onClose: @escaping @MainActor () -> Void
+    ) {
+        self.onPin = onPin
+        self.onCopy = onCopy
+        self.onCopyAsFile = onCopyAsFile
+        self.onSave = onSave
+        self.onQuickSave = onQuickSave
+        self.onShare = onShare
+        self.onSendToApp = onSendToApp
+        self.onExtractOCR = onExtractOCR
+        self.onDecodeQR = onDecodeQR
+        self.onRefreshSource = onRefreshSource
+        self.onClose = onClose
+    }
+}
+
+private enum CanvasGestureState: Equatable {
+    case idle
+    case drawingShape(start: DisplayPoint, current: DisplayPoint)
+    case drawingFreehand(points: [DisplayPoint])
+    case drawingLineStrip(points: [DisplayPoint], previewPoint: DisplayPoint?)
+    case movingSelection(ids: Set<UUID>, originPoint: DisplayPoint, delta: DisplayPoint)
+    case rotatingSelection(id: UUID, center: DisplayPoint, startAngle: Double, initialRadians: Double, currentRadians: Double)
+    case lassoSelecting(points: [DisplayPoint])
+}
+
+private struct TextDraftState: Equatable {
+    var editingNodeID: UUID?
+    var origin: DisplayPoint
+    var content: String
+    var fontSize: Double
+    var isBold: Bool
+    var useBackgroundFill: Bool
+    var backgroundColor: ManagedColor
+    var useOutline: Bool
+    var outlineColor: ManagedColor
+    var outlineWidth: Double
+}
+
+private struct CanvasViewportMetrics {
+    let renderedViewSize: CGSize
+    let displayScale: CGFloat
+    let shadowPadding: Double
+    let cropOrigin: DisplayPoint
+
+    static func compute(containerSize: CGSize, document: AnnotationDocument, renderedImage: CGImage?) -> CanvasViewportMetrics {
+        let scale = document.scaleFactor.rawValue
+        let pad = document.presentation.shadow.isEnabled ? document.presentation.shadow.padding : 0
+        let cropOrigin: DisplayPoint
+        let contentLogical: DisplaySize
+        if let crop = document.presentation.cropRect {
+            cropOrigin = DisplayPoint(x: Double(crop.origin.x) / scale, y: Double(crop.origin.y) / scale)
+            contentLogical = DisplayCoordinateSpace.toDisplaySize(crop.size, scale: document.scaleFactor)
+        } else {
+            cropOrigin = .zero
+            contentLogical = document.logicalSize
+        }
+
+        let totalLogicalWidth: Double
+        let totalLogicalHeight: Double
+        if let renderedImage {
+            totalLogicalWidth = max(1, Double(renderedImage.width) / scale)
+            totalLogicalHeight = max(1, Double(renderedImage.height) / scale)
+        } else {
+            totalLogicalWidth = max(1, contentLogical.width + pad * 2)
+            totalLogicalHeight = max(1, contentLogical.height + pad * 2)
+        }
+
+        let availW = max(120, containerSize.width - 48)
+        let availH = max(120, containerSize.height - 48)
+        let fitScale = min(1.0, min(availW / totalLogicalWidth, availH / totalLogicalHeight))
+        let viewW = CGFloat(totalLogicalWidth * fitScale)
+        let viewH = CGFloat(totalLogicalHeight * fitScale)
+
+        return CanvasViewportMetrics(
+            renderedViewSize: CGSize(width: viewW, height: viewH),
+            displayScale: CGFloat(fitScale),
+            shadowPadding: pad,
+            cropOrigin: cropOrigin
+        )
+    }
+
+    func toDocumentPoint(_ viewPoint: CGPoint) -> DisplayPoint {
+        let invScale = Double(max(displayScale, 0.0001))
+        return DisplayPoint(
+            x: Double(viewPoint.x) / invScale - shadowPadding + cropOrigin.x,
+            y: Double(viewPoint.y) / invScale - shadowPadding + cropOrigin.y
+        )
+    }
+
+    func toViewPoint(_ docPoint: DisplayPoint) -> CGPoint {
+        CGPoint(
+            x: CGFloat(docPoint.x - cropOrigin.x + shadowPadding) * displayScale,
+            y: CGFloat(docPoint.y - cropOrigin.y + shadowPadding) * displayScale
+        )
+    }
+
+    func toViewRect(_ docRect: PointRect) -> CGRect {
+        let origin = toViewPoint(docRect.origin)
+        return CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: CGFloat(docRect.size.width) * displayScale,
+            height: CGFloat(docRect.size.height) * displayScale
+        )
+    }
+}
+
+private struct ToolDescriptor: Identifiable {
+    let tool: AnnotationToolKind
+    let symbol: String
+    let label: String
+
+    var id: AnnotationToolKind { tool }
+
+    static let selectionTools: [ToolDescriptor] = [
+        ToolDescriptor(tool: .select, symbol: "cursorarrow", label: "Select & Transform"),
+        ToolDescriptor(tool: .freeSelect, symbol: "lasso", label: "Freehand Lasso Select")
+    ]
+
+    static let vectorTools: [ToolDescriptor] = [
+        ToolDescriptor(tool: .rectangle, symbol: "rectangle", label: "Rectangle"),
+        ToolDescriptor(tool: .roundedRectangle, symbol: "app", label: "Rounded Rectangle"),
+        ToolDescriptor(tool: .ellipse, symbol: "circle", label: "Ellipse"),
+        ToolDescriptor(tool: .line, symbol: "line.diagonal", label: "Line"),
+        ToolDescriptor(tool: .lineStrip, symbol: "point.topleft.down.to.point.bottomright.curvepath", label: "Polyline Strip"),
+        ToolDescriptor(tool: .arrow, symbol: "arrow.up.right", label: "Arrow"),
+        ToolDescriptor(tool: .pencil, symbol: "pencil.tip", label: "Pencil")
+    ]
+
+    static let studioTools: [ToolDescriptor] = [
+        ToolDescriptor(tool: .marker, symbol: "highlighter", label: "Highlighter Marker"),
+        ToolDescriptor(tool: .mosaic, symbol: "checkerboard.rectangle", label: "Mosaic Redact"),
+        ToolDescriptor(tool: .blur, symbol: "drop.halffull", label: "Gaussian Blur"),
+        ToolDescriptor(tool: .text, symbol: "textformat", label: "Text"),
+        ToolDescriptor(tool: .counter, symbol: "1.circle", label: "Step Counter"),
+        ToolDescriptor(tool: .magnify, symbol: "plus.magnifyingglass", label: "Magnify Loupe"),
+        ToolDescriptor(tool: .eraser, symbol: "eraser", label: "Eraser")
+    ]
+}
+
+@MainActor
+private final class WeakNSViewBox {
+    weak var view: NSView?
+}
+
+private struct ShareAnchorRepresentable: NSViewRepresentable {
+    let box: WeakNSViewBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+    }
+}
+
+public struct AnnotationStudioView: View {
+    public let baseImage: CGImage?
+    public let initialDocument: AnnotationDocument
+    @Binding public var palette: ColorPalette
+    public let sendToAppBundleIDs: [String]
+    public let actions: AnnotationActions
+
+    private let renderer: CanvasRenderer
+
+    @State private var editor: DocumentEditor
+    @State private var renderedImage: CGImage?
+    @State private var activeTool: AnnotationToolKind = .arrow
+    @State private var selectedNodeIDs: Set<UUID> = []
+    @State private var sizeIndex: Int = 2
+    @State private var isDashed: Bool = false
+    @State private var arrowHeadStyle: ArrowHeadStyle = .singleFilled
+    @State private var brushShape: RegionBrushShape = .freehand
+    @State private var shapeCornerRadius: Double = 10
+    @State private var shapeFillEnabled: Bool = false
+    @State private var magnifyZoom: Double = 2.0
+    @State private var textFontSize: Double = 18
+    @State private var textIsBold: Bool = true
+    @State private var textUseBackground: Bool = false
+    @State private var textBackgroundColor: ManagedColor = .studioObsidian
+    @State private var textUseOutline: Bool = false
+    @State private var textOutlineColor: ManagedColor = .studioAlabaster
+    @State private var textOutlineWidth: Double = 2.0
+    @State private var gestureState: CanvasGestureState = .idle
+    @State private var textDraft: TextDraftState?
+    @State private var showExportChrome: Bool = false
+    @State private var showHistoryReplay: Bool = false
+    @State private var isReplayingHistory: Bool = false
+    @State private var replayTask: Task<Void, Never>?
+    @State private var shareAnchorBox = WeakNSViewBox()
+    @State private var lastTapTime: Date = .distantPast
+    @State private var lastTapPoint: DisplayPoint = .zero
+    @FocusState private var isTextEditorFocused: Bool
+
+    public init(
+        baseImage: CGImage?,
+        initialDocument: AnnotationDocument,
+        palette: Binding<ColorPalette>,
+        sendToAppBundleIDs: [String],
+        actions: AnnotationActions
+    ) {
+        self.baseImage = baseImage
+        self.initialDocument = initialDocument
+        self._palette = palette
+        self.sendToAppBundleIDs = sendToAppBundleIDs
+        self.actions = actions
+        self.renderer = CanvasRenderer()
+        self._editor = State(initialValue: DocumentEditor(document: initialDocument))
+    }
+
+    internal init(
+        baseImage: CGImage?,
+        initialDocument: AnnotationDocument,
+        palette: Binding<ColorPalette>,
+        sendToAppBundleIDs: [String],
+        actions: AnnotationActions,
+        renderer: CanvasRenderer
+    ) {
+        self.baseImage = baseImage
+        self.initialDocument = initialDocument
+        self._palette = palette
+        self.sendToAppBundleIDs = sendToAppBundleIDs
+        self.actions = actions
+        self.renderer = renderer
+        self._editor = State(initialValue: DocumentEditor(document: initialDocument))
+    }
+
+    public var body: some View {
+        ZStack {
+            StudioTheme.obsidianSurface
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                canvasStage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                hudDock
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                    .padding(.top, 6)
+            }
+        }
+        .onAppear {
+            refreshCanvas()
+        }
+        .onDisappear {
+            stopReplay()
+        }
+        .onChange(of: activeTool) { _, newTool in
+            commitPendingLineStripIfNeeded()
+            if newTool != .select && newTool != .freeSelect {
+                selectedNodeIDs.removeAll()
+            }
+        }
+        .onKeyPress(.escape) {
+            if textDraft != nil {
+                textDraft = nil
+                return .handled
+            }
+            if case .drawingLineStrip = gestureState {
+                gestureState = .idle
+                refreshCanvas()
+                return .handled
+            }
+            if !selectedNodeIDs.isEmpty {
+                selectedNodeIDs.removeAll()
+                return .handled
+            }
+            actions.onClose()
+            return .handled
+        }
+        .onKeyPress(.return) {
+            if textDraft != nil {
+                return .ignored
+            }
+            if case .drawingLineStrip = gestureState {
+                commitPendingLineStripIfNeeded()
+                return .handled
+            }
+            return .ignored
+        }
+        .onKeyPress(.delete) {
+            guard textDraft == nil, !selectedNodeIDs.isEmpty else { return .ignored }
+            deleteSelectedNodes()
+            return .handled
+        }
+    }
+
+    private var canvasStage: some View {
+        GeometryReader { geo in
+            let metrics = CanvasViewportMetrics.compute(
+                containerSize: geo.size,
+                document: editor.document,
+                renderedImage: renderedImage
+            )
+
+            ZStack {
+                ZStack(alignment: .topLeading) {
+                    if let renderedImage {
+                        Image(decorative: renderedImage, scale: CGFloat(editor.document.scaleFactor.rawValue))
+                            .interpolation(.high)
+                            .resizable()
+                            .frame(width: metrics.renderedViewSize.width, height: metrics.renderedViewSize.height)
+                    } else {
+                        Rectangle()
+                            .fill(StudioTheme.obsidianElevated)
+                            .frame(width: metrics.renderedViewSize.width, height: metrics.renderedViewSize.height)
+                    }
+
+                    interactiveOverlayCanvas(metrics: metrics)
+                        .frame(width: metrics.renderedViewSize.width, height: metrics.renderedViewSize.height)
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            handleCanvasHover(phase, metrics: metrics)
+                        }
+                        .gesture(canvasDragGesture(metrics: metrics))
+
+                    if let draft = textDraft {
+                        inlineTextPopover(draft: draft, metrics: metrics)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.top, 26)
+        .padding(.horizontal, 12)
+        .focusable()
+        .focusEffectDisabled()
+    }
+
+    private func interactiveOverlayCanvas(metrics: CanvasViewportMetrics) -> some View {
+        Canvas { context, _ in
+            drawSelectionDecorations(in: &context, metrics: metrics)
+            drawActiveGesturePreview(in: &context, metrics: metrics)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func drawSelectionDecorations(in context: inout GraphicsContext, metrics: CanvasViewportMetrics) {
+        let previewDoc = makePreviewDocument()
+        for node in previewDoc.orderedNodes where selectedNodeIDs.contains(node.id) {
+            let bounds = node.geometry.boundingRect
+            let viewRect = metrics.toViewRect(bounds).insetBy(dx: -4, dy: -4)
+            let center = CGPoint(x: viewRect.midX, y: viewRect.midY)
+
+            context.drawLayer { layer in
+                if node.rotationRadians != 0 {
+                    layer.translateBy(x: center.x, y: center.y)
+                    layer.rotate(by: Angle(radians: node.rotationRadians))
+                    layer.translateBy(x: -center.x, y: -center.y)
+                }
+
+                let boxPath = Path(roundedRect: viewRect, cornerRadius: 3)
+                layer.stroke(boxPath, with: .color(StudioTheme.cobalt), lineWidth: 1.5)
+
+                let corners: [CGPoint] = [
+                    CGPoint(x: viewRect.minX, y: viewRect.minY),
+                    CGPoint(x: viewRect.maxX, y: viewRect.minY),
+                    CGPoint(x: viewRect.maxX, y: viewRect.maxY),
+                    CGPoint(x: viewRect.minX, y: viewRect.maxY)
+                ]
+                for pt in corners {
+                    let handleRect = CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)
+                    layer.fill(Path(handleRect), with: .color(.white))
+                    layer.stroke(Path(handleRect), with: .color(StudioTheme.cobalt), lineWidth: 1.2)
+                }
+
+                if selectedNodeIDs.count == 1 && node.geometry.toolKind.supportsRotation {
+                    let stemTop = CGPoint(x: viewRect.midX, y: viewRect.minY - 24)
+                    var stem = Path()
+                    stem.move(to: CGPoint(x: viewRect.midX, y: viewRect.minY))
+                    stem.addLine(to: stemTop)
+                    layer.stroke(stem, with: .color(StudioTheme.cobalt), lineWidth: 1.25)
+
+                    let knobRect = CGRect(x: stemTop.x - 6, y: stemTop.y - 6, width: 12, height: 12)
+                    layer.fill(Path(ellipseIn: knobRect), with: .color(StudioTheme.cobalt))
+                    layer.stroke(Path(ellipseIn: knobRect), with: .color(.white), lineWidth: 1.5)
+                }
+            }
+        }
+    }
+
+    private func drawActiveGesturePreview(in context: inout GraphicsContext, metrics: CanvasViewportMetrics) {
+        switch gestureState {
+        case let .lassoSelecting(points):
+            guard points.count >= 2 else { return }
+            var path = Path()
+            path.move(to: metrics.toViewPoint(points[0]))
+            for pt in points.dropFirst() {
+                path.addLine(to: metrics.toViewPoint(pt))
+            }
+            path.closeSubpath()
+            context.fill(path, with: .color(StudioTheme.cobalt.opacity(0.14)))
+            context.stroke(
+                path,
+                with: .color(StudioTheme.cobalt),
+                style: SwiftUI.StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+            )
+
+        case let .drawingShape(start, current):
+            guard isDeferredFilterTool(activeTool) else { return }
+            let previewRect = constrainedShapeRect(start: start, current: current)
+            let viewRect = metrics.toViewRect(previewRect)
+            if activeTool == .magnify {
+                let radius = max(32, hypot(current.x - start.x, current.y - start.y))
+                let center = metrics.toViewPoint(start)
+                let viewRadius = CGFloat(radius) * metrics.displayScale
+                let ellipseRect = CGRect(
+                    x: center.x - viewRadius,
+                    y: center.y - viewRadius,
+                    width: viewRadius * 2,
+                    height: viewRadius * 2
+                )
+                context.stroke(
+                    Path(ellipseIn: ellipseRect),
+                    with: .color(StudioTheme.amber),
+                    style: SwiftUI.StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                )
+            } else {
+                let path = brushShape == .ellipse ? Path(ellipseIn: viewRect) : Path(viewRect)
+                context.fill(path, with: .color(StudioTheme.amber.opacity(0.16)))
+                context.stroke(
+                    path,
+                    with: .color(StudioTheme.amber),
+                    style: SwiftUI.StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                )
+            }
+
+        case let .drawingFreehand(points):
+            guard isDeferredFilterTool(activeTool), points.count >= 2 else { return }
+            var path = Path()
+            path.move(to: metrics.toViewPoint(points[0]))
+            for pt in points.dropFirst() {
+                path.addLine(to: metrics.toViewPoint(pt))
+            }
+            let width = CGFloat(effectiveBrushWidth()) * metrics.displayScale
+            context.stroke(
+                path,
+                with: .color(StudioTheme.amber.opacity(0.45)),
+                style: SwiftUI.StrokeStyle(lineWidth: max(2, width), lineCap: .round, lineJoin: .round)
+            )
+
+        case let .drawingLineStrip(points, _):
+            for pt in points {
+                let vp = metrics.toViewPoint(pt)
+                let dot = CGRect(x: vp.x - 3.5, y: vp.y - 3.5, width: 7, height: 7)
+                context.fill(Path(ellipseIn: dot), with: .color(.white))
+                context.stroke(Path(ellipseIn: dot), with: .color(StudioTheme.cobalt), lineWidth: 1.25)
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func inlineTextPopover(draft: TextDraftState, metrics: CanvasViewportMetrics) -> some View {
+        let anchor = metrics.toViewPoint(draft.origin)
+        let cardWidth: CGFloat = 290
+        let cardHeight: CGFloat = 196
+        let posX = min(max(anchor.x + cardWidth / 2, cardWidth / 2 + 8), max(cardWidth / 2 + 8, metrics.renderedViewSize.width - cardWidth / 2 - 8))
+        let posY = min(max(anchor.y + cardHeight / 2 + 12, cardHeight / 2 + 8), max(cardHeight / 2 + 8, metrics.renderedViewSize.height - cardHeight / 2 - 8))
+
+        let bgSwatches: [ManagedColor] = [.studioObsidian, .studioAlabaster, .studioCobalt, .studioAmber, .studioCrimson, .studioEmerald]
+
+        return VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: Binding(
+                get: { textDraft?.content ?? "" },
+                set: { textDraft?.content = $0 }
+            ))
+            .font(.system(size: 13, weight: draft.isBold ? .semibold : .regular))
+            .scrollContentBackground(.hidden)
+            .padding(6)
+            .frame(height: 62)
+            .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(StudioTheme.cobalt.opacity(0.65), lineWidth: 1)
+            )
+            .focused($isTextEditorFocused)
+            .onAppear {
+                isTextEditorFocused = true
+            }
+
+            HStack(spacing: 8) {
+                Stepper(value: Binding(
+                    get: { Int(textDraft?.fontSize ?? textFontSize) },
+                    set: {
+                        textDraft?.fontSize = Double($0)
+                        textFontSize = Double($0)
+                    }
+                ), in: 10...96, step: 2) {
+                    Text("\(Int(draft.fontSize)) pt")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+                .controlSize(.small)
+
+                Spacer()
+
+                Toggle(isOn: Binding(
+                    get: { textDraft?.isBold ?? textIsBold },
+                    set: {
+                        textDraft?.isBold = $0
+                        textIsBold = $0
+                    }
+                )) {
+                    Image(systemName: "bold")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .tint(StudioTheme.cobalt)
+            }
+
+            HStack(spacing: 6) {
+                Toggle("Fill", isOn: Binding(
+                    get: { textDraft?.useBackgroundFill ?? false },
+                    set: {
+                        textDraft?.useBackgroundFill = $0
+                        textUseBackground = $0
+                    }
+                ))
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .tint(StudioTheme.cobalt)
+
+                if draft.useBackgroundFill {
+                    ForEach(bgSwatches, id: \.hexWithAlphaString) { color in
+                        Circle()
+                            .fill(StudioTheme.color(from: color))
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    draft.backgroundColor.hexWithAlphaString == color.hexWithAlphaString ? Color.white : Color.white.opacity(0.3),
+                                    lineWidth: draft.backgroundColor.hexWithAlphaString == color.hexWithAlphaString ? 1.8 : 0.8
+                                )
+                            )
+                            .onTapGesture {
+                                textDraft?.backgroundColor = color
+                                textBackgroundColor = color
+                            }
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Toggle("Outline", isOn: Binding(
+                    get: { textDraft?.useOutline ?? false },
+                    set: {
+                        textDraft?.useOutline = $0
+                        textUseOutline = $0
+                    }
+                ))
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .tint(StudioTheme.cobalt)
+
+                if draft.useOutline {
+                    ForEach(bgSwatches.prefix(4), id: \.hexWithAlphaString) { color in
+                        Circle()
+                            .fill(StudioTheme.color(from: color))
+                            .frame(width: 13, height: 13)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    draft.outlineColor.hexWithAlphaString == color.hexWithAlphaString ? Color.white : Color.white.opacity(0.3),
+                                    lineWidth: draft.outlineColor.hexWithAlphaString == color.hexWithAlphaString ? 1.8 : 0.8
+                                )
+                            )
+                            .onTapGesture {
+                                textDraft?.outlineColor = color
+                                textOutlineColor = color
+                            }
+                    }
+                    Slider(value: Binding(
+                        get: { textDraft?.outlineWidth ?? textOutlineWidth },
+                        set: {
+                            textDraft?.outlineWidth = $0
+                            textOutlineWidth = $0
+                        }
+                    ), in: 0.5...8, step: 0.5)
+                    .controlSize(.mini)
+                    .frame(width: 58)
+                }
+            }
+
+            HStack {
+                Button("Cancel") {
+                    textDraft = nil
+                }
+                .controlSize(.small)
+                .keyboardShortcut(.escape, modifiers: [])
+
+                Spacer()
+
+                Button("Apply") {
+                    commitTextDraft()
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(StudioTheme.cobalt)
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .padding(10)
+        .frame(width: cardWidth)
+        .background(
+            VisualEffectGlass(material: .hudWindow, blendingMode: .withinWindow, cornerRadius: 12)
+                .overlay(StudioTheme.obsidianElevated.opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(StudioTheme.obsidianStroke, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.5), radius: 16, y: 6)
+        .position(x: posX, y: posY)
+    }
+
+    private var hudDock: some View {
+        VStack(spacing: 8) {
+            if showHistoryReplay {
+                historyReplayCapsule
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if shouldShowContextualBar {
+                secondaryContextualCapsule
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            primaryFloatingCapsule
+        }
+        .animation(.easeOut(duration: 0.16), value: shouldShowContextualBar)
+        .animation(.easeOut(duration: 0.16), value: showHistoryReplay)
+        .animation(.easeOut(duration: 0.16), value: showExportChrome)
+    }
+
+    private var shouldShowContextualBar: Bool {
+        let isDrawingTool = activeTool != .select && activeTool != .freeSelect
+        return isDrawingTool || !selectedNodeIDs.isEmpty || showExportChrome
+    }
+
+    private var primaryFloatingCapsule: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(ToolDescriptor.selectionTools) { item in
+                    toolButton(item)
+                }
+
+                hudDivider
+
+                ForEach(ToolDescriptor.vectorTools) { item in
+                    toolButton(item)
+                }
+
+                hudDivider
+
+                ForEach(ToolDescriptor.studioTools) { item in
+                    toolButton(item)
+                }
+
+                hudDivider
+
+                actionIconButton(
+                    symbol: "arrow.uturn.backward",
+                    help: "Undo (⌘Z)",
+                    disabled: !editor.canUndo
+                ) {
+                    performUndo()
+                }
+                .keyboardShortcut("z", modifiers: .command)
+
+                actionIconButton(
+                    symbol: "arrow.uturn.forward",
+                    help: "Redo (⌘⇧Z)",
+                    disabled: !editor.canRedo
+                ) {
+                    performRedo()
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+
+                actionIconButton(
+                    symbol: "clock.arrow.circlepath",
+                    help: "History Replay (\(editor.currentStep + 1)/\(editor.historyCount))",
+                    isActive: showHistoryReplay,
+                    tint: StudioTheme.amber
+                ) {
+                    showHistoryReplay.toggle()
+                    if !showHistoryReplay {
+                        stopReplay()
+                    }
+                }
+
+                actionIconButton(
+                    symbol: "square.on.square",
+                    help: "Export Frame Chrome (Corner Radius, Shadow, Border)",
+                    isActive: showExportChrome,
+                    tint: StudioTheme.cobalt
+                ) {
+                    showExportChrome.toggle()
+                }
+
+                hudDivider
+
+                Button {
+                    actions.onPin(editor.document, renderExportImage())
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Pin")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(StudioTheme.cobalt, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Pin to Screen")
+
+                actionPillButton(symbol: "doc.on.doc", label: "Copy", help: "Copy Image") {
+                    actions.onCopy(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "doc.badge.plus", help: "Copy as File") {
+                    actions.onCopyAsFile(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "square.and.arrow.down", help: "Save As…") {
+                    actions.onSave(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "bolt.circle", help: "Quick Save") {
+                    actions.onQuickSave(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "square.and.arrow.up", help: "Share") {
+                    let anchor = shareAnchorBox.view ?? NSApp.keyWindow?.contentView ?? NSView()
+                    actions.onShare(editor.document, renderExportImage(), anchor)
+                }
+                .background(ShareAnchorRepresentable(box: shareAnchorBox))
+
+                if !sendToAppBundleIDs.isEmpty {
+                    Menu {
+                        ForEach(sendToAppBundleIDs, id: \.self) { bundleID in
+                            Button(appDisplayName(for: bundleID)) {
+                                actions.onSendToApp(editor.document, renderExportImage(), bundleID)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "paperplane")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Send to Application")
+                }
+
+                hudDivider
+
+                actionIconButton(symbol: "text.viewfinder", help: "Extract Text (OCR)") {
+                    actions.onExtractOCR(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "qrcode.viewfinder", help: "Decode QR / Barcode") {
+                    actions.onDecodeQR(editor.document, renderExportImage())
+                }
+
+                actionIconButton(symbol: "arrow.clockwise", help: "Refresh Source Capture") {
+                    actions.onRefreshSource(editor.document)
+                }
+
+                actionIconButton(symbol: "xmark", help: "Close Studio (Esc)") {
+                    actions.onClose()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(glassCapsuleBackground)
+        .overlay(glassCapsuleStroke)
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+    }
+
+    private var secondaryContextualCapsule: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                if activeTool == .select || activeTool == .freeSelect {
+                    selectionInspectorControls
+                } else {
+                    toolSpecificControls
+                }
+
+                if showExportChrome {
+                    if activeTool != .select && activeTool != .freeSelect || !selectedNodeIDs.isEmpty {
+                        hudDivider
+                    }
+                    exportChromeControls
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(glassCapsuleBackground)
+        .overlay(glassCapsuleStroke)
+        .shadow(color: .black.opacity(0.36), radius: 14, y: 6)
+    }
+
+    @ViewBuilder
+    private var selectionInspectorControls: some View {
+        if let singleNode = singleSelectedNode {
+            if singleNode.geometry.toolKind.supportsRotation {
+                let displayedRadians: Double = {
+                    if case let .rotatingSelection(id, _, _, _, current) = gestureState, id == singleNode.id {
+                        return current
+                    }
+                    return singleNode.rotationRadians
+                }()
+                HStack(spacing: 6) {
+                    Image(systemName: "rotate.right")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Slider(
+                        value: Binding(
+                            get: { displayedRadians * 180.0 / .pi },
+                            set: { degrees in
+                                stopReplay()
+                                let radians = degrees * .pi / 180.0
+                                gestureState = .rotatingSelection(
+                                    id: singleNode.id,
+                                    center: .zero,
+                                    startAngle: 0,
+                                    initialRadians: singleNode.rotationRadians,
+                                    currentRadians: radians
+                                )
+                                refreshCanvas()
+                            }
+                        ),
+                        in: -180...180,
+                        step: 1,
+                        onEditingChanged: { editing in
+                            if !editing,
+                               case let .rotatingSelection(id, _, _, initialRadians, currentRadians) = gestureState {
+                                gestureState = .idle
+                                if abs(currentRadians - initialRadians) > 0.001 {
+                                    _ = editor.rotateNode(id: id, radians: currentRadians)
+                                }
+                                refreshCanvas()
+                            }
+                        }
+                    )
+                    .controlSize(.mini)
+                    .frame(width: 96)
+                    Text("\(Int((displayedRadians * 180.0 / .pi).rounded()))°")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: 36, alignment: .trailing)
+                    if abs(displayedRadians) > 0.001 {
+                        Button("0°") {
+                            stopReplay()
+                            gestureState = .idle
+                            _ = editor.rotateNode(id: singleNode.id, radians: 0)
+                            refreshCanvas()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(StudioTheme.amber)
+                    }
+                }
+                hudDivider
+            }
+
+            HStack(spacing: 6) {
+                Text("Opacity")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.7))
+                Slider(
+                    value: Binding(
+                        get: { singleNode.opacity },
+                        set: { value in
+                            stopReplay()
+                            _ = editor.setOpacity(id: singleNode.id, opacity: value)
+                            refreshCanvas()
+                        }
+                    ),
+                    in: 0.05...1.0,
+                    step: 0.05
+                )
+                .controlSize(.mini)
+                .frame(width: 74)
+                Text("\(Int((singleNode.opacity * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.88))
+                    .frame(width: 34, alignment: .trailing)
+            }
+
+            hudDivider
+
+            actionIconButton(symbol: "square.3.layers.3d.top.filled", help: "Bring to Front") {
+                stopReplay()
+                _ = editor.bringToFront(id: singleNode.id)
+                refreshCanvas()
+            }
+
+            actionIconButton(symbol: "square.3.layers.3d.bottom.filled", help: "Send to Back") {
+                stopReplay()
+                _ = editor.sendToBack(id: singleNode.id)
+                refreshCanvas()
+            }
+
+            if case .text = singleNode.geometry {
+                actionPillButton(symbol: "textformat", label: "Edit Text", help: "Edit Text Node") {
+                    openTextEditor(for: singleNode)
+                }
+            }
+
+            if toolUsesColor(singleNode.geometry.toolKind) {
+                hudDivider
+                DraggableColorSwatchStrip(
+                    palette: $palette,
+                    activeTool: singleNode.geometry.toolKind
+                ) { chosenColor in
+                    applyColorToSelectedNodes(chosenColor)
+                }
+            }
+        } else if !selectedNodeIDs.isEmpty {
+            Text("\(selectedNodeIDs.count) selected")
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+
+        if !selectedNodeIDs.isEmpty {
+            hudDivider
+            if textDraft == nil {
+                deleteSelectionButton
+                    .keyboardShortcut(.delete, modifiers: [])
+            } else {
+                deleteSelectionButton
+            }
+        }
+    }
+
+    private var deleteSelectionButton: some View {
+        Button {
+            deleteSelectedNodes()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "trash")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Delete")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(StudioTheme.crimson.opacity(0.85), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .help("Delete Selected (⌫)")
+    }
+
+    @ViewBuilder
+    private var toolSpecificControls: some View {
+        if activeTool != .text && activeTool != .magnify {
+            penSizePresetStrip
+        }
+
+        if activeTool.supportsDashedStroke {
+            hudDivider
+            Button {
+                isDashed.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "rectangle.dashed")
+                        .font(.system(size: 11.5))
+                    Text(isDashed ? "Dashed" : "Solid")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(isDashed ? .white : .white.opacity(0.82))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isDashed ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Dashed Stroke")
+        }
+
+        if activeTool == .arrow {
+            hudDivider
+            arrowHeadStyleStrip
+        }
+
+        if activeTool.supportsEllipseBrushShape {
+            hudDivider
+            brushShapeStrip
+        }
+
+        if activeTool == .rectangle || activeTool == .roundedRectangle || activeTool == .ellipse {
+            hudDivider
+            Button {
+                shapeFillEnabled.toggle()
+            } label: {
+                Text(shapeFillEnabled ? "Tinted Fill" : "Stroke Only")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(shapeFillEnabled ? .white : .white.opacity(0.82))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(shapeFillEnabled ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+
+        if activeTool == .roundedRectangle {
+            HStack(spacing: 5) {
+                Text("R \(Int(shapeCornerRadius))")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.82))
+                Slider(value: $shapeCornerRadius, in: 2...36, step: 2)
+                    .controlSize(.mini)
+                    .frame(width: 68)
+            }
+        }
+
+        if activeTool == .lineStrip, case let .drawingLineStrip(pts, _) = gestureState, !pts.isEmpty {
+            hudDivider
+            Button("Finish Strip (\(pts.count))") {
+                commitPendingLineStripIfNeeded()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(StudioTheme.cobalt)
+            .controlSize(.small)
+
+            Button("Clear") {
+                gestureState = .idle
+                refreshCanvas()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(.white.opacity(0.75))
+        }
+
+        if activeTool == .magnify {
+            HStack(spacing: 4) {
+                ForEach([1.5, 2.0, 3.0], id: \.self) { zoom in
+                    Button {
+                        magnifyZoom = zoom
+                    } label: {
+                        Text(zoom == 1.5 ? "1.5×" : "\(Int(zoom))×")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(magnifyZoom == zoom ? .white : .white.opacity(0.75))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(magnifyZoom == zoom ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+
+        if activeTool == .text {
+            HStack(spacing: 8) {
+                Stepper(value: Binding(
+                    get: { Int(textFontSize) },
+                    set: { textFontSize = Double($0) }
+                ), in: 10...96, step: 2) {
+                    Text("\(Int(textFontSize)) pt")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+                .controlSize(.small)
+
+                Button {
+                    textIsBold.toggle()
+                } label: {
+                    Image(systemName: "bold")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(textIsBold ? .white : .white.opacity(0.75))
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(textIsBold ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    textUseBackground.toggle()
+                } label: {
+                    Text("Fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(textUseBackground ? .white : .white.opacity(0.78))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(textUseBackground ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    textUseOutline.toggle()
+                } label: {
+                    Text("Outline")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(textUseOutline ? .white : .white.opacity(0.78))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(textUseOutline ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        if toolUsesColor(activeTool) {
+            hudDivider
+            DraggableColorSwatchStrip(
+                palette: $palette,
+                activeTool: activeTool
+            ) { _ in }
+        }
+    }
+
+    private var penSizePresetStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(StrokeStyleSpec.penSizePresets.enumerated()), id: \.offset) { index, width in
+                let isSelected = sizeIndex == index
+                let dotDiameter = min(14, max(3.5, 3.0 + CGFloat(index) * 1.45))
+                Button {
+                    sizeIndex = index
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? StudioTheme.cobalt : Color.white.opacity(0.06))
+                            .frame(width: 22, height: 22)
+                        Circle()
+                            .fill(isSelected ? Color.white : Color.white.opacity(0.82))
+                            .frame(width: dotDiameter, height: dotDiameter)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("\(String(format: "%.1f", width)) pt")
+            }
+        }
+    }
+
+    private var arrowHeadStyleStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
+                let isSelected = arrowHeadStyle == style
+                Button {
+                    arrowHeadStyle = style
+                } label: {
+                    Text(arrowHeadLabel(style))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.78))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(arrowHeadHelp(style))
+            }
+        }
+    }
+
+    private var brushShapeStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(RegionBrushShape.allCases, id: \.self) { shape in
+                let isSelected = brushShape == shape
+                Button {
+                    brushShape = shape
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: brushShapeSymbol(shape))
+                            .font(.system(size: 11))
+                        Text(brushShapeLabel(shape))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.78))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var exportChromeControls: some View {
+        let presentation = editor.document.presentation
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Text("Radius \(Int(presentation.cornerRadius))")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.84))
+                Slider(
+                    value: Binding(
+                        get: { editor.document.presentation.cornerRadius },
+                        set: { value in
+                            stopReplay()
+                            _ = editor.updatePresentation { $0.cornerRadius = value }
+                            refreshCanvas()
+                        }
+                    ),
+                    in: 0...32,
+                    step: 2
+                )
+                .controlSize(.mini)
+                .frame(width: 72)
+            }
+
+            chromeTogglePill(
+                label: "Shadow",
+                isOn: presentation.shadow.isEnabled
+            ) {
+                stopReplay()
+                _ = editor.updatePresentation { $0.shadow.isEnabled.toggle() }
+                refreshCanvas()
+            }
+
+            chromeTogglePill(
+                label: "Border",
+                isOn: presentation.border.isEnabled
+            ) {
+                stopReplay()
+                _ = editor.updatePresentation { $0.border.isEnabled.toggle() }
+                refreshCanvas()
+            }
+
+            chromeTogglePill(
+                label: "Mono",
+                isOn: presentation.grayscale
+            ) {
+                stopReplay()
+                _ = editor.updatePresentation { $0.grayscale.toggle() }
+                refreshCanvas()
+            }
+
+            chromeTogglePill(
+                label: "Invert",
+                isOn: presentation.colorInverted
+            ) {
+                stopReplay()
+                _ = editor.updatePresentation { $0.colorInverted.toggle() }
+                refreshCanvas()
+            }
+        }
+    }
+
+    private var historyReplayCapsule: some View {
+        let maxStep = max(1, editor.historyCount - 1)
+        return HStack(spacing: 10) {
+            Button {
+                toggleReplay()
+            } label: {
+                Image(systemName: isReplayingHistory ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isReplayingHistory ? StudioTheme.amber : StudioTheme.cobalt)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(editor.historyCount <= 1)
+            .help(isReplayingHistory ? "Pause Replay" : "Play Edit History")
+
+            Slider(
+                value: Binding(
+                    get: { Double(editor.currentStep) },
+                    set: { value in
+                        stopReplay()
+                        _ = editor.jumpToStep(Int(value.rounded()))
+                        selectedNodeIDs.removeAll()
+                        refreshCanvas()
+                    }
+                ),
+                in: 0...Double(maxStep),
+                step: 1
+            )
+            .controlSize(.mini)
+            .frame(width: 220)
+            .disabled(editor.historyCount <= 1)
+
+            Text("Step \(editor.currentStep + 1) / \(editor.historyCount)")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.86))
+                .frame(minWidth: 74, alignment: .trailing)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(glassCapsuleBackground)
+        .overlay(glassCapsuleStroke)
+        .shadow(color: .black.opacity(0.36), radius: 14, y: 6)
+    }
+
+    private func toolButton(_ item: ToolDescriptor) -> some View {
+        let isActive = activeTool == item.tool
+        return Button {
+            activeTool = item.tool
+        } label: {
+            Image(systemName: item.symbol)
+                .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? .white : .white.opacity(0.82))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: StudioTheme.controlCornerRadius, style: .continuous)
+                        .fill(isActive ? StudioTheme.cobalt : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(item.label)
+    }
+
+    private func actionIconButton(
+        symbol: String,
+        help: String,
+        disabled: Bool = false,
+        isActive: Bool = false,
+        tint: Color = StudioTheme.cobalt,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(disabled ? .white.opacity(0.28) : (isActive ? .white : .white.opacity(0.86)))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: StudioTheme.controlCornerRadius, style: .continuous)
+                        .fill(isActive ? tint : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+
+    private func actionPillButton(symbol: String, label: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .medium))
+                Text(label)
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func chromeTogglePill(label: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isOn ? .white : .white.opacity(0.78))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isOn ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var hudDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.16))
+            .frame(width: 1, height: 18)
+            .padding(.horizontal, 3)
+    }
+
+    private var glassCapsuleBackground: some View {
+        VisualEffectGlass(material: .hudWindow, blendingMode: .withinWindow, cornerRadius: StudioTheme.hudCornerRadius)
+            .overlay(StudioTheme.obsidianElevated.opacity(0.78))
+            .clipShape(RoundedRectangle(cornerRadius: StudioTheme.hudCornerRadius, style: .continuous))
+    }
+
+    private var glassCapsuleStroke: some View {
+        RoundedRectangle(cornerRadius: StudioTheme.hudCornerRadius, style: .continuous)
+            .strokeBorder(StudioTheme.obsidianStroke, lineWidth: 1)
+    }
+
+    private var singleSelectedNode: AnnotationNode? {
+        guard selectedNodeIDs.count == 1, let id = selectedNodeIDs.first else { return nil }
+        return editor.document.nodes.first(where: { $0.id == id })
+    }
+
+    private func canvasDragGesture(metrics: CanvasViewportMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                handleDragChanged(value, metrics: metrics)
+            }
+            .onEnded { value in
+                handleDragEnded(value, metrics: metrics)
+            }
+    }
+
+    private func handleCanvasHover(_ phase: HoverPhase, metrics: CanvasViewportMetrics) {
+        guard case let .drawingLineStrip(points, _) = gestureState else { return }
+        switch phase {
+        case let .active(location):
+            gestureState = .drawingLineStrip(points: points, previewPoint: metrics.toDocumentPoint(location))
+            refreshCanvas()
+        case .ended:
+            gestureState = .drawingLineStrip(points: points, previewPoint: nil)
+            refreshCanvas()
+        }
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, metrics: CanvasViewportMetrics) {
+        let docPoint = metrics.toDocumentPoint(value.location)
+
+        if case .idle = gestureState {
+            stopReplay()
+            switch activeTool {
+            case .select:
+                if let rotatable = hitTestRotationHandle(at: value.startLocation, metrics: metrics) {
+                    let bounds = rotatable.geometry.boundingRect
+                    let center = DisplayPoint(x: bounds.midX, y: bounds.midY)
+                    let startAngle = atan2(docPoint.y - center.y, docPoint.x - center.x)
+                    gestureState = .rotatingSelection(
+                        id: rotatable.id,
+                        center: center,
+                        startAngle: startAngle,
+                        initialRadians: rotatable.rotationRadians,
+                        currentRadians: rotatable.rotationRadians
+                    )
+                    return
+                }
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                let shift = NSEvent.modifierFlags.contains(.shift)
+                if let hitID = editor.hitTest(point: startDoc, tolerance: 8.0 / Double(max(metrics.displayScale, 0.25))) {
+                    if shift {
+                        if selectedNodeIDs.contains(hitID) {
+                            selectedNodeIDs.remove(hitID)
+                        } else {
+                            selectedNodeIDs.insert(hitID)
+                        }
+                    } else if !selectedNodeIDs.contains(hitID) {
+                        selectedNodeIDs = [hitID]
+                    }
+                    gestureState = .movingSelection(ids: selectedNodeIDs, originPoint: startDoc, delta: .zero)
+                } else {
+                    if !shift {
+                        selectedNodeIDs.removeAll()
+                    }
+                }
+                return
+
+            case .freeSelect:
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                if let hitID = editor.hitTest(point: startDoc, tolerance: 6.0), selectedNodeIDs.contains(hitID) {
+                    gestureState = .movingSelection(ids: selectedNodeIDs, originPoint: startDoc, delta: .zero)
+                } else {
+                    gestureState = .lassoSelecting(points: [startDoc])
+                }
+                return
+
+            case .text, .counter, .lineStrip:
+                return
+
+            case .pencil:
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                gestureState = .drawingFreehand(points: [startDoc])
+                refreshCanvas()
+                return
+
+            case .marker, .mosaic, .blur, .eraser:
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                if brushShape == .freehand {
+                    gestureState = .drawingFreehand(points: [startDoc])
+                } else {
+                    gestureState = .drawingShape(start: startDoc, current: docPoint)
+                }
+                if !isDeferredFilterTool(activeTool) {
+                    refreshCanvas()
+                }
+                return
+
+            case .rectangle, .roundedRectangle, .ellipse, .line, .arrow, .magnify:
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                gestureState = .drawingShape(start: startDoc, current: docPoint)
+                if !isDeferredFilterTool(activeTool) {
+                    refreshCanvas()
+                }
+                return
+            }
+        }
+
+        switch gestureState {
+        case let .movingSelection(ids, originPoint, _):
+            let delta = DisplayPoint(x: docPoint.x - originPoint.x, y: docPoint.y - originPoint.y)
+            gestureState = .movingSelection(ids: ids, originPoint: originPoint, delta: delta)
+            refreshCanvas()
+
+        case let .rotatingSelection(id, center, startAngle, initialRadians, _):
+            let currentAngle = atan2(docPoint.y - center.y, docPoint.x - center.x)
+            var nextRadians = initialRadians + (currentAngle - startAngle)
+            if NSEvent.modifierFlags.contains(.shift) {
+                let snap = Double.pi / 12.0
+                nextRadians = (nextRadians / snap).rounded() * snap
+            }
+            gestureState = .rotatingSelection(
+                id: id,
+                center: center,
+                startAngle: startAngle,
+                initialRadians: initialRadians,
+                currentRadians: nextRadians
+            )
+            refreshCanvas()
+
+        case var .lassoSelecting(points):
+            if let last = points.last, hypot(docPoint.x - last.x, docPoint.y - last.y) >= 2.0 {
+                points.append(docPoint)
+                gestureState = .lassoSelecting(points: points)
+            }
+
+        case let .drawingShape(start, _):
+            gestureState = .drawingShape(start: start, current: docPoint)
+            if !isDeferredFilterTool(activeTool) {
+                refreshCanvas()
+            }
+
+        case var .drawingFreehand(points):
+            if let last = points.last, hypot(docPoint.x - last.x, docPoint.y - last.y) >= 1.5 {
+                points.append(docPoint)
+                gestureState = .drawingFreehand(points: points)
+                if !isDeferredFilterTool(activeTool) {
+                    refreshCanvas()
+                }
+            }
+
+        case .drawingLineStrip, .idle:
+            break
+        }
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value, metrics: CanvasViewportMetrics) {
+        let docPoint = metrics.toDocumentPoint(value.location)
+        let travel = hypot(value.translation.width, value.translation.height)
+        let now = Date()
+        let isDoubleTap = now.timeIntervalSince(lastTapTime) < 0.32
+            && hypot(docPoint.x - lastTapPoint.x, docPoint.y - lastTapPoint.y) < 12
+        lastTapTime = now
+        lastTapPoint = docPoint
+
+        switch activeTool {
+        case .text:
+            if textDraft != nil {
+                commitTextDraft()
+            }
+            openNewTextEditor(at: docPoint)
+            gestureState = .idle
+            return
+
+        case .counter:
+            stopReplay()
+            let fillColor = palette.color(for: .counter)
+            let radius = max(12.0, 9.0 + activeStrokeWidth * 0.65)
+            let node = AnnotationNode(geometry: .counter(
+                center: docPoint,
+                number: editor.nextCounterNumber(),
+                radius: radius,
+                fillColor: fillColor,
+                textColor: contrastingTextColor(for: fillColor)
+            ))
+            _ = editor.addNode(node)
+            gestureState = .idle
+            refreshCanvas()
+            return
+
+        case .lineStrip:
+            stopReplay()
+            if case var .drawingLineStrip(points, _) = gestureState {
+                if isDoubleTap && points.count >= 2 {
+                    commitPendingLineStripIfNeeded()
+                } else {
+                    points.append(docPoint)
+                    gestureState = .drawingLineStrip(points: points, previewPoint: docPoint)
+                    refreshCanvas()
+                }
+            } else {
+                let startDoc = metrics.toDocumentPoint(value.startLocation)
+                if travel >= 8 {
+                    gestureState = .drawingLineStrip(points: [startDoc, docPoint], previewPoint: docPoint)
+                } else {
+                    gestureState = .drawingLineStrip(points: [docPoint], previewPoint: docPoint)
+                }
+                refreshCanvas()
+            }
+            return
+
+        case .select:
+            if travel < 4 && isDoubleTap, let single = singleSelectedNode, case .text = single.geometry {
+                gestureState = .idle
+                openTextEditor(for: single)
+                return
+            }
+
+        default:
+            break
+        }
+
+        switch gestureState {
+        case let .movingSelection(ids, _, delta):
+            gestureState = .idle
+            if abs(delta.x) > 0.25 || abs(delta.y) > 0.25 {
+                _ = editor.moveNodes(ids: ids, dx: delta.x, dy: delta.y)
+            }
+            refreshCanvas()
+
+        case let .rotatingSelection(id, _, _, initialRadians, currentRadians):
+            gestureState = .idle
+            if abs(currentRadians - initialRadians) > 0.001 {
+                _ = editor.rotateNode(id: id, radians: currentRadians)
+            }
+            refreshCanvas()
+
+        case let .lassoSelecting(points):
+            gestureState = .idle
+            if points.count >= 3 {
+                selectedNodeIDs = editor.selectNodes(inLassoPolygon: points)
+            } else {
+                selectedNodeIDs.removeAll()
+            }
+            refreshCanvas()
+
+        case let .drawingShape(start, current):
+            gestureState = .idle
+            if let node = makeDraftShapeNode(start: start, current: current, allowTapDefault: activeTool == .magnify) {
+                _ = editor.addNode(node)
+            }
+            refreshCanvas()
+
+        case let .drawingFreehand(points):
+            gestureState = .idle
+            if let node = makeDraftFreehandNode(points: points) {
+                _ = editor.addNode(node)
+            }
+            refreshCanvas()
+
+        case .drawingLineStrip, .idle:
+            break
+        }
+    }
+
+    private func hitTestRotationHandle(at viewPoint: CGPoint, metrics: CanvasViewportMetrics) -> AnnotationNode? {
+        guard let node = singleSelectedNode, node.geometry.toolKind.supportsRotation else {
+            return nil
+        }
+        let viewRect = metrics.toViewRect(node.geometry.boundingRect).insetBy(dx: -4, dy: -4)
+        let center = CGPoint(x: viewRect.midX, y: viewRect.midY)
+        let unrotatedKnob = CGPoint(x: viewRect.midX, y: viewRect.minY - 24)
+        let dx = unrotatedKnob.x - center.x
+        let dy = unrotatedKnob.y - center.y
+        let cosA = cos(node.rotationRadians)
+        let sinA = sin(node.rotationRadians)
+        let knob = CGPoint(
+            x: center.x + dx * cosA - dy * sinA,
+            y: center.y + dx * sinA + dy * cosA
+        )
+        return hypot(viewPoint.x - knob.x, viewPoint.y - knob.y) <= 12 ? node : nil
+    }
+
+    private var activeStrokeWidth: Double {
+        StrokeStyleSpec.penSizePresets[min(max(sizeIndex, 0), StrokeStyleSpec.penSizePresets.count - 1)]
+    }
+
+    private var currentStrokeStyle: StrokeStyleSpec {
+        StrokeStyleSpec(
+            color: palette.color(for: activeTool),
+            sizeIndex: sizeIndex,
+            pattern: (activeTool.supportsDashedStroke && isDashed) ? .defaultDashed : .solid
+        )
+    }
+
+    private func effectiveBrushWidth() -> Double {
+        switch activeTool {
+        case .marker:
+            max(12.0, activeStrokeWidth * 2.2)
+        case .mosaic, .blur, .eraser:
+            max(14.0, activeStrokeWidth * 2.4)
+        default:
+            activeStrokeWidth
+        }
+    }
+
+    private func isDeferredFilterTool(_ tool: AnnotationToolKind) -> Bool {
+        tool == .mosaic || tool == .blur || tool == .magnify
+    }
+
+    private func toolUsesColor(_ tool: AnnotationToolKind) -> Bool {
+        switch tool {
+        case .select, .freeSelect, .mosaic, .blur, .eraser:
+            false
+        default:
+            true
+        }
+    }
+
+    private func constrainedShapeRect(start: DisplayPoint, current: DisplayPoint) -> PointRect {
+        if NSEvent.modifierFlags.contains(.shift) {
+            return DisplayCoordinateSpace.constrainedRect(anchor: start, current: current, constraint: .square)
+        }
+        return PointRect(x: start.x, y: start.y, width: current.x - start.x, height: current.y - start.y)
+    }
+
+    private func constrainedLineEnd(start: DisplayPoint, current: DisplayPoint) -> DisplayPoint {
+        guard NSEvent.modifierFlags.contains(.shift) else { return current }
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        let length = hypot(dx, dy)
+        let angle = atan2(dy, dx)
+        let snapped = (angle / (Double.pi / 4.0)).rounded() * (Double.pi / 4.0)
+        return DisplayPoint(x: start.x + cos(snapped) * length, y: start.y + sin(snapped) * length)
+    }
+
+    private func makeDraftShapeNode(start: DisplayPoint, current: DisplayPoint, allowTapDefault: Bool) -> AnnotationNode? {
+        let dragDistance = hypot(current.x - start.x, current.y - start.y)
+        if !allowTapDefault && dragDistance < 2.0 {
+            return nil
+        }
+        let rect = constrainedShapeRect(start: start, current: current)
+        let activeColor = palette.color(for: activeTool)
+        let fillColor = shapeFillEnabled ? activeColor.withAlpha(min(0.22, activeColor.alpha * 0.25)) : nil
+
+        switch activeTool {
+        case .rectangle:
+            return AnnotationNode(geometry: .rectangle(rect: rect, cornerRadius: 0, style: currentStrokeStyle, fillColor: fillColor))
+        case .roundedRectangle:
+            return AnnotationNode(geometry: .rectangle(rect: rect, cornerRadius: shapeCornerRadius, style: currentStrokeStyle, fillColor: fillColor))
+        case .ellipse:
+            return AnnotationNode(geometry: .ellipse(rect: rect, style: currentStrokeStyle, fillColor: fillColor))
+        case .line:
+            let end = constrainedLineEnd(start: start, current: current)
+            return AnnotationNode(geometry: .line(start: start, end: end, style: currentStrokeStyle))
+        case .arrow:
+            let end = constrainedLineEnd(start: start, current: current)
+            return AnnotationNode(geometry: .arrow(start: start, end: end, headStyle: arrowHeadStyle, style: currentStrokeStyle))
+        case .marker:
+            let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
+            return AnnotationNode(geometry: .marker(region: region, color: activeColor))
+        case .mosaic:
+            let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
+            return AnnotationNode(geometry: .mosaic(region: region, blockSize: max(6.0, activeStrokeWidth * 1.4)))
+        case .blur:
+            let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
+            return AnnotationNode(geometry: .blur(region: region, radius: max(4.0, activeStrokeWidth * 1.1)))
+        case .eraser:
+            let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
+            return AnnotationNode(geometry: .eraser(region: region))
+        case .magnify:
+            let radius = dragDistance < 6.0 ? 56.0 : max(28.0, dragDistance)
+            return AnnotationNode(geometry: .magnify(center: start, radius: radius, zoomFactor: magnifyZoom, borderColor: activeColor))
+        default:
+            return nil
+        }
+    }
+
+    private func makeDraftFreehandNode(points: [DisplayPoint]) -> AnnotationNode? {
+        guard !points.isEmpty else { return nil }
+        switch activeTool {
+        case .pencil:
+            return AnnotationNode(geometry: .pencil(points: points, style: currentStrokeStyle))
+        case .marker:
+            return AnnotationNode(geometry: .marker(region: .stroke(points, width: effectiveBrushWidth()), color: palette.color(for: .marker)))
+        case .mosaic:
+            return AnnotationNode(geometry: .mosaic(region: .stroke(points, width: effectiveBrushWidth()), blockSize: max(6.0, activeStrokeWidth * 1.4)))
+        case .blur:
+            return AnnotationNode(geometry: .blur(region: .stroke(points, width: effectiveBrushWidth()), radius: max(4.0, activeStrokeWidth * 1.1)))
+        case .eraser:
+            return AnnotationNode(geometry: .eraser(region: .stroke(points, width: effectiveBrushWidth())))
+        default:
+            return nil
+        }
+    }
+
+    private func makePreviewDocument() -> AnnotationDocument {
+        var doc = editor.document
+        let nextZ = (doc.nodes.map(\.zIndex).max() ?? -1) + 1
+
+        switch gestureState {
+        case let .movingSelection(ids, _, delta):
+            for idx in doc.nodes.indices where ids.contains(doc.nodes[idx].id) {
+                doc.nodes[idx].geometry = doc.nodes[idx].geometry.translated(dx: delta.x, dy: delta.y)
+            }
+
+        case let .rotatingSelection(id, _, _, _, currentRadians):
+            if let idx = doc.nodes.firstIndex(where: { $0.id == id }) {
+                doc.nodes[idx].rotationRadians = currentRadians
+            }
+
+        case let .drawingShape(start, current):
+            if !isDeferredFilterTool(activeTool), var draft = makeDraftShapeNode(start: start, current: current, allowTapDefault: false) {
+                draft.zIndex = nextZ
+                doc.nodes.append(draft)
+            }
+
+        case let .drawingFreehand(points):
+            if !isDeferredFilterTool(activeTool), var draft = makeDraftFreehandNode(points: points) {
+                draft.zIndex = nextZ
+                doc.nodes.append(draft)
+            }
+
+        case let .drawingLineStrip(points, previewPoint):
+            var allPoints = points
+            if let previewPoint {
+                allPoints.append(previewPoint)
+            }
+            if !allPoints.isEmpty {
+                let draft = AnnotationNode(
+                    zIndex: nextZ,
+                    geometry: .lineStrip(points: allPoints, style: currentStrokeStyle)
+                )
+                doc.nodes.append(draft)
+            }
+
+        case .lassoSelecting, .idle:
+            break
+        }
+
+        return doc
+    }
+
+    private func commitPendingLineStripIfNeeded() {
+        guard case let .drawingLineStrip(points, _) = gestureState else { return }
+        gestureState = .idle
+        if points.count >= 2 {
+            let node = AnnotationNode(geometry: .lineStrip(points: points, style: currentStrokeStyle))
+            _ = editor.addNode(node)
+        }
+        refreshCanvas()
+    }
+
+    private func openNewTextEditor(at origin: DisplayPoint) {
+        textDraft = TextDraftState(
+            editingNodeID: nil,
+            origin: origin,
+            content: "",
+            fontSize: textFontSize,
+            isBold: textIsBold,
+            useBackgroundFill: textUseBackground,
+            backgroundColor: textBackgroundColor,
+            useOutline: textUseOutline,
+            outlineColor: textOutlineColor,
+            outlineWidth: textOutlineWidth
+        )
+    }
+
+    private func openTextEditor(for node: AnnotationNode) {
+        guard case let .text(origin, content, style, _) = node.geometry else { return }
+        palette.setColor(style.textColor, for: .text)
+        textDraft = TextDraftState(
+            editingNodeID: node.id,
+            origin: origin,
+            content: content,
+            fontSize: style.fontSize,
+            isBold: style.isBold,
+            useBackgroundFill: style.fillBackground != nil,
+            backgroundColor: style.fillBackground ?? textBackgroundColor,
+            useOutline: style.outlineColor != nil && style.outlineWidth > 0,
+            outlineColor: style.outlineColor ?? textOutlineColor,
+            outlineWidth: style.outlineWidth > 0 ? style.outlineWidth : textOutlineWidth
+        )
+    }
+
+    private func commitTextDraft() {
+        guard let draft = textDraft else { return }
+        textDraft = nil
+        let trimmed = draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        stopReplay()
+        let style = TextStyleSpec(
+            fontSize: draft.fontSize,
+            isBold: draft.isBold,
+            textColor: palette.color(for: .text),
+            fillBackground: draft.useBackgroundFill ? draft.backgroundColor : nil,
+            outlineColor: draft.useOutline ? draft.outlineColor : nil,
+            outlineWidth: draft.useOutline ? draft.outlineWidth : 0
+        )
+        let measured = measureTextSize(content: draft.content, style: style)
+        let geometry = AnnotationGeometry.text(
+            origin: draft.origin,
+            content: draft.content,
+            style: style,
+            measuredSize: measured
+        )
+
+        if let editingID = draft.editingNodeID,
+           var existing = editor.document.nodes.first(where: { $0.id == editingID }) {
+            existing.geometry = geometry
+            _ = editor.updateNode(existing)
+        } else {
+            let newNode = AnnotationNode(geometry: geometry)
+            _ = editor.addNode(newNode)
+        }
+        refreshCanvas()
+    }
+
+    private func measureTextSize(content: String, style: TextStyleSpec) -> DisplaySize {
+        let base = CTFontCreateUIFontForLanguage(.system, CGFloat(style.fontSize), nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, CGFloat(style.fontSize), nil)
+        let font: CTFont
+        if style.isBold,
+           let bold = CTFontCreateCopyWithSymbolicTraits(base, CGFloat(style.fontSize), nil, .boldTrait, .boldTrait) {
+            font = bold
+        } else {
+            font = base
+        }
+
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let ascent = CTFontGetAscent(font)
+        let descent = CTFontGetDescent(font)
+        let leading = CTFontGetLeading(font)
+        let lineHeight = max(ascent + descent + leading, CGFloat(style.fontSize) * 1.2)
+        var maxWidth: Double = 24
+        for lineText in lines {
+            let attrs: [CFString: Any] = [kCTFontAttributeName: font]
+            let attributed = CFAttributedStringCreate(nil, lineText as CFString, attrs as CFDictionary)!
+            let ctLine = CTLineCreateWithAttributedString(attributed)
+            maxWidth = max(maxWidth, CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+        }
+        return DisplaySize(width: maxWidth, height: Double(lineHeight) * Double(max(1, lines.count)))
+    }
+
+    private func applyColorToSelectedNodes(_ color: ManagedColor) {
+        guard !selectedNodeIDs.isEmpty else { return }
+        stopReplay()
+        for id in selectedNodeIDs {
+            guard var node = editor.document.nodes.first(where: { $0.id == id }) else { continue }
+            node.geometry = recolorGeometry(node.geometry, with: color)
+            _ = editor.updateNode(node)
+        }
+        refreshCanvas()
+    }
+
+    private func recolorGeometry(_ geometry: AnnotationGeometry, with color: ManagedColor) -> AnnotationGeometry {
+        switch geometry {
+        case let .rectangle(rect, radius, style, fill):
+            var next = style
+            next.color = color
+            return .rectangle(rect: rect, cornerRadius: radius, style: next, fillColor: fill != nil ? color.withAlpha(0.2) : nil)
+        case let .ellipse(rect, style, fill):
+            var next = style
+            next.color = color
+            return .ellipse(rect: rect, style: next, fillColor: fill != nil ? color.withAlpha(0.2) : nil)
+        case let .line(start, end, style):
+            var next = style
+            next.color = color
+            return .line(start: start, end: end, style: next)
+        case let .lineStrip(points, style):
+            var next = style
+            next.color = color
+            return .lineStrip(points: points, style: next)
+        case let .arrow(start, end, head, style):
+            var next = style
+            next.color = color
+            return .arrow(start: start, end: end, headStyle: head, style: next)
+        case let .pencil(points, style):
+            var next = style
+            next.color = color
+            return .pencil(points: points, style: next)
+        case let .marker(region, _):
+            return .marker(region: region, color: color)
+        case let .text(origin, content, style, measured):
+            var next = style
+            next.textColor = color
+            return .text(origin: origin, content: content, style: next, measuredSize: measured)
+        case let .counter(center, number, radius, _, _):
+            return .counter(center: center, number: number, radius: radius, fillColor: color, textColor: contrastingTextColor(for: color))
+        case let .magnify(center, radius, zoom, _):
+            return .magnify(center: center, radius: radius, zoomFactor: zoom, borderColor: color)
+        case .mosaic, .blur, .eraser:
+            return geometry
+        }
+    }
+
+    private func deleteSelectedNodes() {
+        stopReplay()
+        _ = editor.removeNodes(ids: selectedNodeIDs)
+        selectedNodeIDs.removeAll()
+        refreshCanvas()
+    }
+
+    private func performUndo() {
+        stopReplay()
+        if editor.undo() {
+            selectedNodeIDs.removeAll()
+            refreshCanvas()
+        }
+    }
+
+    private func performRedo() {
+        stopReplay()
+        if editor.redo() {
+            selectedNodeIDs.removeAll()
+            refreshCanvas()
+        }
+    }
+
+    private func toggleReplay() {
+        if isReplayingHistory {
+            stopReplay()
+            return
+        }
+        guard editor.historyCount > 1 else { return }
+        if editor.currentStep >= editor.historyCount - 1 {
+            _ = editor.jumpToStep(0)
+            refreshCanvas()
+        }
+        isReplayingHistory = true
+        replayTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(340))
+                guard !Task.isCancelled else { break }
+                if editor.currentStep < editor.historyCount - 1 {
+                    _ = editor.jumpToStep(editor.currentStep + 1)
+                    selectedNodeIDs.removeAll()
+                    refreshCanvas()
+                } else {
+                    isReplayingHistory = false
+                    break
+                }
+            }
+        }
+    }
+
+    private func stopReplay() {
+        replayTask?.cancel()
+        replayTask = nil
+        isReplayingHistory = false
+    }
+
+    private func refreshCanvas() {
+        let preview = makePreviewDocument()
+        renderedImage = try? renderer.render(baseImage: baseImage, document: preview, forExport: false)
+    }
+
+    private func renderExportImage() -> CGImage? {
+        commitPendingLineStripIfNeeded()
+        return (try? renderer.render(baseImage: baseImage, document: editor.document, forExport: true)) ?? renderedImage
+    }
+
+    private func contrastingTextColor(for color: ManagedColor) -> ManagedColor {
+        let luminance = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue
+        return luminance > 0.62 ? .studioObsidian : .studioAlabaster
+    }
+
+    private func appDisplayName(for bundleID: String) -> String {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+    }
+
+    private func arrowHeadLabel(_ style: ArrowHeadStyle) -> String {
+        switch style {
+        case .singleOpen: "→"
+        case .singleFilled: "▶"
+        case .bidirectionalOpen: "↔"
+        case .bidirectionalFilled: "◀▶"
+        case .tapered: "➤"
+        }
+    }
+
+    private func arrowHeadHelp(_ style: ArrowHeadStyle) -> String {
+        switch style {
+        case .singleOpen: "Open Single Arrow"
+        case .singleFilled: "Filled Single Arrow"
+        case .bidirectionalOpen: "Open Bidirectional Arrow"
+        case .bidirectionalFilled: "Filled Bidirectional Arrow"
+        case .tapered: "Tapered Precision Arrow"
+        }
+    }
+
+    private func brushShapeSymbol(_ shape: RegionBrushShape) -> String {
+        switch shape {
+        case .freehand: "scribble.variable"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        }
+    }
+
+    private func brushShapeLabel(_ shape: RegionBrushShape) -> String {
+        switch shape {
+        case .freehand: "Free"
+        case .rectangle: "Rect"
+        case .ellipse: "Oval"
+        }
+    }
+}
