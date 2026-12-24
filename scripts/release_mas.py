@@ -327,6 +327,9 @@ def archive_mas():
         require((archived_app / "Contents/Resources/PrivacyInfo.xcprivacy").is_file(), "Missing PrivacyInfo.xcprivacy")
         require(not (archived_app / "Contents/Resources/SuperCapture.storekit").exists(),
                 "Local .storekit test file must not ship inside production MAS app")
+        info_plist = plistlib.loads((archived_app / "Contents/Info.plist").read_bytes())
+        require(info_plist.get("ITSAppUsesNonExemptEncryption") is False,
+                "MAS Info.plist must set ITSAppUsesNonExemptEncryption = false")
 
         bin_path = archived_app / "Contents/MacOS/SuperCapture"
         archs = set(run(["lipo", "-archs", str(bin_path)], capture=True).decode().split())
@@ -371,6 +374,10 @@ def upload_mas(app_id: str):
     require(hashlib.sha256(pkg.read_bytes()).hexdigest() == manifest["packageSHA256"], "Package hash drift")
 
     with exclusive_release_lock():
+        app_info = asc(["apps", "view", "--id", app_id, "--fields", "name,bundleId"])
+        actual_bundle = app_info.get("data", {}).get("attributes", {}).get("bundleId")
+        require(actual_bundle == BUNDLE_ID,
+                f"ASC app {app_id} belongs to {actual_bundle!r}, expected {BUNDLE_ID!r}")
         res = asc([
             "builds", "upload",
             "--app", app_id,

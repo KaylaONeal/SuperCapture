@@ -117,11 +117,11 @@ def main():
     skip_notarize = "--skip-notarize" in sys.argv
     out_dir = ROOT / "build/release-direct"
     derived = ROOT / "build/DerivedDataReleaseDirect"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     with exclusive_release_lock():
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
         print("=== 1. Running SuperCaptureCore tests (-warnings-as-errors) ===")
         run(["swift", "test", "-Xswiftc", "-warnings-as-errors"], cwd=ROOT / "Packages/SuperCaptureCore")
 

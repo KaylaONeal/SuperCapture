@@ -10,9 +10,6 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <link rel="canonical" href="https://kaylaoneal.github.io/SuperCapture/">
-  <link rel="alternate" hreflang="en" href="https://kaylaoneal.github.io/SuperCapture/?lang=en">
-  <link rel="alternate" hreflang="zh-Hans" href="https://kaylaoneal.github.io/SuperCapture/?lang=zh-Hans">
-  <link rel="alternate" hreflang="x-default" href="https://kaylaoneal.github.io/SuperCapture/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SuperCapture">
   <meta property="og:title" content="SuperCapture for macOS — Capture Once. Pin Everywhere.">
@@ -45,7 +42,7 @@
         "applicationCategory": "UtilitiesApplication",
         "applicationSubCategory": "Screenshot & Visual Reference",
         "operatingSystem": "macOS 14.0 or later (Apple Silicon & Intel Universal)",
-        "inLanguage": ["en", "zh-Hans", "zh-Hant"],
+        "inLanguage": ["en", "zh-Hans"],
         "isAccessibleForFree": true,
         "image": "https://kaylaoneal.github.io/SuperCapture/assets/og-card.jpg",
         "screenshot": [
@@ -274,6 +271,10 @@
           <h3>Why choose Mac App Store Edition vs. Direct Full Edition?</h3>
           <p>Choose the Mac App Store Edition if you prefer strict Apple App Sandbox containment and Apple StoreKit 2 billing with zero Accessibility permissions. Choose the Apple-notarized Direct Full Edition if you need AXUIElement sub-control hierarchy snapping, global Hot Corners, or the supercapture CLI binary.</p>
         </div>
+        <div class="panel">
+          <h3>Are SuperCapture annotations and mosaic redactions editable after drawing?</h3>
+          <p>Yes. SuperCapture stores every arrow, rectangle, step counter, zoom lens, blur, and mosaic in a retained-mode scene graph so each object stays editable, rotatable, and selectable by click or lasso in capture history, baking irreversibly into pixels only when exported or copied.</p>
+        </div>
       </div>
       <div class="faq-list" data-language="zh-Hans" hidden>
         <div class="panel">
@@ -291,6 +292,10 @@
         <div class="panel">
           <h3>Mac App Store 版和官网直装完整版应该怎么选？</h3>
           <p>如果你偏好严格沙盒隔离与 Apple StoreKit 2 统一结算（且无需授辅助功能权限即可用全局热键与指定应用忽略），选 Mac App Store 版；如果你需要 AXUIElement 子控件层级探测、全局屏幕触发角或 supercapture CLI 命令行自动化，选经过 Apple 公证的官网直装完整版。</p>
+        </div>
+        <div class="panel">
+          <h3>画完标注、序号或马赛克打码后还能再次修改或移动吗？</h3>
+          <p>可以。SuperCapture 采用保留模式场景图存储所有箭头、矩形、序号、放大镜、模糊和马赛克对象，在当前画布和历史记录中均可点击或套索自由选中、旋转和修改属性，仅在复制或导出图像时才不可逆烘焙为像素。</p>
         </div>
       </div>
     </section>

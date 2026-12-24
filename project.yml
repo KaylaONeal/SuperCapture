@@ -48,6 +48,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleIconFile: AppIcon
         CFBundleIconName: AppIcon
+        ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."
@@ -98,6 +99,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleIconFile: AppIcon
         CFBundleIconName: AppIcon
+        ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."

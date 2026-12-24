@@ -10,7 +10,7 @@ macOS Screenshot, OCR & Loupe
 Pin screenshots over full-screen Spaces, edit annotations non-destructively, and extract text or QR codes offline in Display P3. 14-day free trial included.
 
 ## Keywords (100 chars max)
-annotation,mosaic,blur,qr,color picker,magnifier,whiteboard,floating,overlay,snipaste,screen,history
+annotation,mosaic,blur,redact,qr,color picker,magnifier,whiteboard,floating,overlay,screen,history
 
 ## Primary Category
 Productivity
