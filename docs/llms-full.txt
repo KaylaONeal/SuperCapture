@@ -1,0 +1,38 @@
+# SuperCapture — Complete Technical & Product Reference
+
+SuperCapture is a native Swift 6 macOS utility (macOS 14.0 Sonoma and newer, Universal arm64 + x86_64) built for precision screen capture, non-destructive retained-mode annotation, offline OCR/QR extraction, and floating reference windows that stay above every Space and full-screen app without stealing keyboard focus.
+
+## Problem Solved
+macOS users who rely on Snipaste-style floating reference workflows often face a tradeoff between strict Mac App Store sandboxing and deep desktop utilities. SuperCapture solves both sides with one shared Swift 6 engine (`SuperCaptureCore`) and two dedicated distributions:
+1. **Mac App Store Edition (`io.github.kaylaoneal.SuperCapture`)**: 100% App Sandbox compliant, verified with zero `AXUIElement` or `CGEventTapCreate` symbol imports, using ScreenCaptureKit, Carbon global hotkeys with automatic per-app suspension via `NSWorkspace`, Security-Scoped Bookmarks for Auto Save, and StoreKit 2 billing.
+2. **Direct Full Edition (`io.github.kaylaoneal.SuperCapture.direct`)**: Developer ID signed, Hardened Runtime enabled, and Apple notarized. Includes every MAS feature plus `AXUIElement` UI hierarchy detection (cycle nested buttons, fields, toolbars, and windows), `CGEventTap` global Hot Corners, and an embedded `supercapture` CLI binary communicating over a `0600` peer-UID-verified Unix domain socket.
+
+## Core Capabilities
+- **Capture**: Region capture, active window capture, delayed timer (1–30s), custom size input in physical pixels (`px`) or logical points (`dip`), fixed-ratio presets (`1:1`, `16:9`, `16:10`, `4:3`), Super-Snip target snapping, repeat last capture, in-place refresh screenshot, optional mouse cursor inclusion, optional window shadow and rounded corners, Display P3 ICC color profile preservation, live 4x/8x/12x magnifier loupe (circle or rounded square, hideable, HEX/RGB/HSL readout), and 1-pixel arrow-key nudging across Retina and external monitors.
+- **Floating Reference Windows (Non-Activating Panels)**: Pin captures, clipboard images, webpage images (inline data URIs or URLs), plain text, or editable color cards (Display P3 + sRGB HEX/RGB/HSL) above all virtual desktops and full-screen spaces (`nonactivatingPanel`, `canJoinAllSpaces`, `fullScreenAuxiliary`). Scroll to zoom (10%–800%), Option-scroll for opacity (10%–100%), double-click for fixed thumbnail, free-size thumbnails, 90-degree rotation, horizontal/vertical mirror, crop, grayscale, color inversion, alpha background modes (checkerboard, transparent, solid), named image groups, Solo Mode (isolate one pin and restore exact prior visibility), and multi-selection batch actions.
+- **Retained-Mode Annotations & Whiteboards**: Every annotation stays editable, selectable (click or free-select lasso), and rotatable until export. Tools include rectangle, rounded rectangle, ellipse, line, polyline, five arrow styles (single/bidirectional/filled/tapered), pencil, marker pen, dynamic Core Image mosaic (`CIPixellate`), Gaussian blur (`CIGaussianBlur`), numbered step counters, circular magnify lens, text with optional filled background and custom outline, and eraser. Includes 8 pen sizes, solid/dashed strokes, rect/ellipse/freehand blur and marker brushes, per-tool remembered colors, drag-to-reorder swatches, scroll-wheel swatch opacity, JSON-sharable palettes, opaque/transparent Whiteboard modes, and step-by-step History Replay.
+- **Offline Vision & Transfer**: On-device Apple Vision OCR (`zh-Hans`, `en-US`, `ja-JP`) and QR/barcode decoding. Lazy pasteboard (`NSPasteboardItemDataProvider`) and File Promises (`NSFilePromiseProvider`) support copying images and copying images as files without writing unnecessary temp files. Native macOS Share Sheet (`NSSharingServicePicker`), Send-to-App shortcuts, local capture history with configurable retention and password-manager exclusions (1Password, Keychain Access, Bitwarden).
+
+## Pricing & Licensing
+- **14-Day Free Trial**: Full Pro access from first launch, no account required.
+- **Core Free Fallback**: After trial expiration, core capture, basic annotations, and 1 pinned window remain available.
+- **Pro Yearly**: `$3.99/year` (`io.github.kaylaoneal.SuperCapture.yearly`), auto-renewable StoreKit 2 subscription with a 14-day free introductory offer for eligible Apple accounts.
+- **Pro Lifetime**: `$9.99` (`io.github.kaylaoneal.SuperCapture.lifetime`), one-time Non-Consumable purchase with Family Sharing. Includes an automatic subscription-management warning if a subscriber upgrades to Lifetime to prevent double billing.
+
+## Direct Edition CLI Examples
+```bash
+supercapture capture --region 100,100,800,600 --pin
+supercapture capture --window --delay 3 --output ~/Desktop/window.png
+supercapture capture --ocr
+supercapture capture --qr
+supercapture --whiteboard --transparent
+supercapture --repeat
+supercapture --history
+```
+
+## Frequently Asked Questions
+- **What is the best native macOS alternative to Snipaste with floating pinned screenshots?** SuperCapture brings Snipaste-style region/window capture, floating reference windows across full-screen Spaces, image groups, Solo Mode, editable color cards, and retained-mode re-editable annotations natively to macOS 14+ using ScreenCaptureKit, Display P3 color management, and Apple Vision OCR.
+- **Do pinned screenshots steal keyboard focus or vanish when switching full-screen Spaces?** No. Every pin is a native AppKit `NSPanel` configured with `.nonactivatingPanel`, `.floating` level, `.canJoinAllSpaces`, and `.fullScreenAuxiliary`.
+- **Does SuperCapture upload screenshots to the cloud for OCR or QR scanning?** No. Text extraction and barcode/QR decoding execute strictly on-device via Apple Vision. Network access is used only for StoreKit 2 billing or when you explicitly paste a remote webpage image URL to pin locally.
+- **Why are there two editions (Mac App Store vs Direct Full Edition)?** Apple's Mac App Store App Sandbox restricts cross-process Accessibility hierarchy inspection (`AXUIElement`), global `CGEventTap` Hot Corners, and local CLI IPC sockets. SuperCapture ships a strictly sandboxed Mac App Store build without those APIs and a separate Apple-notarized Direct Full Edition that enables them.
+- **Can I avoid a subscription and pay once?** Yes. SuperCapture offers a `$9.99` one-time Pro Lifetime unlock alongside the `$3.99/year` subscription, after a 14-day full-featured free trial.

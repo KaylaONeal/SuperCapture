@@ -1,0 +1,19 @@
+# SuperCapture
+
+> Native macOS screen capture, retained-mode vector annotation, offline Vision OCR/QR decoding, and non-activating floating reference workspace. Ships as both a strictly sandboxed Mac App Store edition and a notarized Direct Full Edition with Accessibility hierarchy detection, Hot Corners, and CLI automation.
+
+## Canonical URLs
+- [Overview & Pricing](https://kaylaoneal.github.io/SuperCapture/): Product overview, feature matrix, pricing, and FAQ.
+- [Support & Permissions Guide](https://kaylaoneal.github.io/SuperCapture/support.html): Screen Recording setup, MAS vs Direct comparison, and StoreKit 2 billing help.
+- [Privacy Policy](https://kaylaoneal.github.io/SuperCapture/privacy.html): Local-only processing, password manager exclusion, and zero telemetry policy.
+- [Full Machine-Readable Reference](https://kaylaoneal.github.io/SuperCapture/llms-full.txt): Complete specifications, shortcuts, CLI flags, architecture, and FAQ answers.
+- [GitHub Repository](https://github.com/KaylaONeal/SuperCapture): Swift 6 source code, build verification scripts, and issue tracker.
+- [GitHub Releases](https://github.com/KaylaONeal/SuperCapture/releases): Signed and Apple-notarized Direct Full Edition DMG and ZIP downloads.
+
+## Key Facts
+- Platform: macOS 14.0+ (Universal arm64 Apple Silicon and x86_64 Intel)
+- Publisher: hunan bage intelligent technology Co., LTD (Apple Team ID `76F7XS4UG9`)
+- Pricing: 14-day full-featured free trial; Pro Yearly `$3.99/year` (auto-renewable with 14-day free introductory offer); Pro Lifetime `$9.99` one-time purchase.
+- Mac App Store Edition (`io.github.kaylaoneal.SuperCapture`): Strictly App Sandbox enabled, StoreKit 2 billing, Carbon global hotkeys with per-app ignore (zero Accessibility permission required), ScreenCaptureKit Display P3 capture, Security-Scoped Bookmarks auto-save.
+- Direct Full Edition (`io.github.kaylaoneal.SuperCapture.direct`): Signed with Developer ID Application and notarized by Apple; adds `AXUIElement` sub-control hierarchy snapping, global Hot Corners, and embedded `supercapture` CLI binary.
+- Privacy: Zero analytics, zero telemetry, zero cloud uploads; OCR and barcode/QR decoding run 100% locally via Apple Vision; 1Password, Keychain Access, and Bitwarden excluded from capture history by default.

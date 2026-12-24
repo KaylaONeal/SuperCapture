@@ -4,13 +4,13 @@
 SuperCapture: Snip & Pin
 
 ## Subtitle (30 chars max)
-Precision Snip & Pinned Refs
+macOS Screenshot, OCR & Loupe
 
 ## Promotional Text (170 chars max)
-Capture windows, pin live visual references across Spaces, annotate non-destructively, and extract text or QR codes in milliseconds. 14-day free trial included.
+Pin screenshots over full-screen Spaces, edit annotations non-destructively, and extract text or QR codes offline in Display P3. 14-day free trial included.
 
 ## Keywords (100 chars max)
-screenshot,snip,pin,annotation,ocr,qr,color picker,magnifier,whiteboard,capture,overlay,blur
+annotation,mosaic,blur,qr,color picker,magnifier,whiteboard,floating,overlay,snipaste,screen,history
 
 ## Primary Category
 Productivity

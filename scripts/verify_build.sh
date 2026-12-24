@@ -40,6 +40,8 @@ codesign --verify --deep --strict "$DIRECT_APP"
 
 test -f "$MAS_APP/Contents/Resources/PrivacyInfo.xcprivacy"
 test -f "$DIRECT_APP/Contents/Resources/PrivacyInfo.xcprivacy"
+test ! -e "$MAS_APP/Contents/Resources/SuperCapture.storekit"
+test ! -e "$DIRECT_APP/Contents/Resources/SuperCapture.storekit"
 
 /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$MAS_APP/Contents/Info.plist" | grep -Fx "io.github.kaylaoneal.SuperCapture"
 /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$DIRECT_APP/Contents/Info.plist" | grep -Fx "io.github.kaylaoneal.SuperCapture.direct"

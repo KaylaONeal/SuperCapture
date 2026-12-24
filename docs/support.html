@@ -3,20 +3,47 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SuperCapture — Support</title>
-  <meta name="description" content="Help, permissions setup, StoreKit billing questions, and issue reporting for SuperCapture on macOS.">
+  <title>SuperCapture Support — Permissions, CLI Usage, Trial &amp; StoreKit Billing</title>
+  <meta name="description" content="Setup guide for Screen Recording permissions, Mac App Store vs Direct Full Edition differences, CLI automation flags, and StoreKit 2 trial and lifetime billing for SuperCapture on macOS.">
+  <meta name="robots" content="index,follow">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <link rel="canonical" href="https://kaylaoneal.github.io/SuperCapture/support.html">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="SuperCapture Support &amp; Permissions Guide">
+  <meta property="og:description" content="Screen Recording permissions, Mac App Store vs Direct edition FAQ, CLI usage, and StoreKit 2 billing support for SuperCapture on macOS.">
+  <meta property="og:url" content="https://kaylaoneal.github.io/SuperCapture/support.html">
+  <meta property="og:image" content="https://kaylaoneal.github.io/SuperCapture/assets/og-card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/icon.png" type="image/png">
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/site.js" defer></script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "SuperCapture",
+        "item": "https://kaylaoneal.github.io/SuperCapture/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Support",
+        "item": "https://kaylaoneal.github.io/SuperCapture/support.html"
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <header class="header wrap">
     <a class="brand" href="index.html">
-      <img src="assets/icon.png" alt="SuperCapture icon" width="34" height="34">
+      <img src="assets/icon.png" alt="SuperCapture macOS icon" width="34" height="34">
       SuperCapture
     </a>
     <div class="header-right">
@@ -24,6 +51,7 @@
         <a href="index.html"><span data-language="en">Overview</span><span data-language="zh-Hans" hidden>概览</span></a>
         <a href="support.html" aria-current="page"><span data-language="en">Support</span><span data-language="zh-Hans" hidden>支持</span></a>
         <a href="privacy.html"><span data-language="en">Privacy</span><span data-language="zh-Hans" hidden>隐私</span></a>
+        <a href="llms.txt">llms.txt</a>
         <a href="https://github.com/KaylaONeal/SuperCapture">GitHub</a>
       </nav>
       <div class="languages" role="group" aria-label="Language">
@@ -36,20 +64,26 @@
   <main class="wrap prose">
     <article data-language="en">
       <h1>Support</h1>
-      <p>SuperCapture requires macOS 14.0 (Sonoma) or newer on Apple Silicon or Intel Macs.</p>
+      <p>SuperCapture requires macOS 14.0 (Sonoma) or newer on Apple Silicon or Intel Macs (Universal arm64 + x86_64).</p>
 
       <h2>Report a bug or request a feature</h2>
-      <p>Open a public issue on GitHub so we can reproduce and track fixes transparently. Do not attach private keys, passwords, or confidential screenshots.</p>
+      <p>Open a public issue on GitHub with your macOS version, edition (Mac App Store or Direct Full Edition), and reproduction steps. Do not attach private keys, passwords, or confidential screenshots.</p>
       <p><a class="btn primary" href="https://github.com/KaylaONeal/SuperCapture/issues">Open GitHub Issues</a></p>
 
       <h2>Screen Recording permission</h2>
-      <p>SuperCapture uses Apple ScreenCaptureKit only when you invoke a capture. If macOS prompts you to renew access or captures appear blank, open <strong>System Settings &gt; Privacy &amp; Security &gt; Screen &amp; System Audio Recording</strong>, toggle SuperCapture on, and relaunch the app.</p>
+      <p>SuperCapture invokes Apple ScreenCaptureKit only when you trigger a capture. If macOS prompts for periodic consent renewal or captures appear blank, open <strong>System Settings &gt; Privacy &amp; Security &gt; Screen &amp; System Audio Recording</strong>, enable SuperCapture, and relaunch the app.</p>
 
       <h2>Mac App Store vs. Direct Full Edition</h2>
       <ul>
-        <li><strong>Mac App Store Edition</strong> runs strictly inside App Sandbox. Global hotkeys and per-app hotkey ignore work with zero Accessibility permissions.</li>
-        <li><strong>Direct Full Edition</strong> adds Accessibility UI element hierarchy snapping, global Hot Corners, and the embedded <code>supercapture</code> CLI tool.</li>
+        <li><strong>Mac App Store Edition</strong> (<code>io.github.kaylaoneal.SuperCapture</code>) runs strictly inside App Sandbox. Global hotkeys and per-app hotkey ignore work with zero Accessibility permissions.</li>
+        <li><strong>Direct Full Edition</strong> (<code>io.github.kaylaoneal.SuperCapture.direct</code>) is signed with Developer ID and notarized by Apple, adding Accessibility UI element hierarchy snapping, global Hot Corners, and the embedded <code>supercapture</code> CLI tool.</li>
       </ul>
+
+      <h2>Direct Edition CLI automation</h2>
+      <p>After installing <code>SuperCapture Direct.app</code> in <code>/Applications</code>, call the embedded binary directly or symlink it into <code>/usr/local/bin/supercapture</code>:</p>
+      <pre class="code-block">/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --window --pin
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --ocr
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture --whiteboard --transparent</pre>
 
       <h2>Trial, subscriptions, and Lifetime unlock</h2>
       <p>SuperCapture includes a 14-day full-featured free trial. Pro Yearly ($3.99/year) and Pro Lifetime ($9.99 one-time) purchases in the Mac App Store edition are managed by Apple StoreKit 2. Use <strong>Restore Purchases</strong> inside SuperCapture Pro settings on any Mac signed into your Apple Account. If you upgrade from Yearly to Lifetime, open <strong>System Settings &gt; Apple Account &gt; Subscriptions</strong> to cancel renewal of your yearly plan.</p>
@@ -57,7 +91,7 @@
 
     <article data-language="zh-Hans" hidden>
       <h1>技术支持</h1>
-      <p>SuperCapture 支持 macOS 14.0 及以上系统（Apple Silicon 与 Intel Mac）。</p>
+      <p>SuperCapture 支持 macOS 14.0 及以上系统，提供 Apple Silicon 与 Intel 通用二进制版本。</p>
 
       <h2>反馈 Bug 或建议功能</h2>
       <p>请通过 GitHub Issues 提交问题并附上 macOS 版本、发行版本（MAS 或 Direct）及复现步骤。请勿在公开 Issue 中上传包含密码、密钥或隐私信息的截图。</p>
@@ -68,9 +102,15 @@
 
       <h2>Mac App Store 版与官网直装完整版差异</h2>
       <ul>
-        <li><strong>Mac App Store 版</strong>严格运行在 App Sandbox 内，全局快捷键及「指定应用忽略热键」无需授予辅助功能权限即可使用。</li>
-        <li><strong>官网直装完整版</strong>在此基础上增加 AXUIElement 子控件层级探测、全局触发角与内置 <code>supercapture</code> 命令行自动化。</li>
+        <li><strong>Mac App Store 版</strong>（<code>io.github.kaylaoneal.SuperCapture</code>）严格运行在 App Sandbox 内，全局快捷键及「指定应用忽略热键」无需授予辅助功能权限即可使用。</li>
+        <li><strong>官网直装完整版</strong>（<code>io.github.kaylaoneal.SuperCapture.direct</code>）经 Developer ID 签名与 Apple 公证，额外提供 AXUIElement 子控件层级探测、全局触发角与内置 <code>supercapture</code> 命令行自动化。</li>
       </ul>
+
+      <h2>直装版 CLI 命令行调用</h2>
+      <p>将 <code>SuperCapture Direct.app</code> 拖入 <code>/Applications</code> 后，可直接调用内置 CLI：</p>
+      <pre class="code-block">/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --window --pin
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --ocr
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture --whiteboard --transparent</pre>
 
       <h2>14 天试用、年付订阅与永久买断</h2>
       <p>下载即享 14 天全功能免费试用。Mac App Store 版的 Pro 年付（$3.99/年）与 Pro 永久买断（$9.99 一次性付费）由 Apple StoreKit 2 结算。更换 Mac 时可在设置中点击「恢复购买」。若已订阅年付后又购买永久买断，请前往<strong>系统设置 &gt; Apple 账户 &gt; 订阅</strong>关闭年付自动续期。</p>
@@ -79,7 +119,7 @@
 
   <footer class="footer wrap">
     <span>© 2026 hunan bage intelligent technology Co., LTD.</span>
-    <span><a href="index.html">Overview</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/KaylaONeal/SuperCapture">GitHub</a></span>
+    <span><a href="index.html">Overview</a> · <a href="privacy.html">Privacy</a> · <a href="llms.txt">llms.txt</a> · <a href="https://github.com/KaylaONeal/SuperCapture">GitHub</a></span>
   </footer>
 </body>
 </html>

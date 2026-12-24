@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+TEAM_ID = "76F7XS4UG9"
+BUNDLE_ID = "io.github.kaylaoneal.SuperCapture.direct"
+DEV_ID_IDENTITY = "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
+RELEASE_LOCK = pathlib.Path.home() / ".config/yxh-release/release.lock"
+APPLE_ACCOUNT = pathlib.Path.home() / ".config/apple-release/account.json"
+VERSION = "1.0.0"
+
+
+@contextlib.contextmanager
+def exclusive_release_lock():
+    flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(RELEASE_LOCK), flags)
+    acquired = False
+    try:
+        st = os.fstat(fd)
+        if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o022) == 0):
+            raise RuntimeError("Managed release lock permissions invalid")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def run(args, cwd=ROOT, capture=False):
+    result = subprocess.run(
+        args,
+        cwd=str(cwd),
+        check=True,
+        umask=0o022,
+        text=True,
+        capture_output=capture,
+    )
+    return result.stdout if capture else ""
+
+
+def normalize_permissions(app_path: pathlib.Path):
+    macos_dir = app_path / "Contents/MacOS"
+    for dirpath, dirnames, filenames in os.walk(app_path, followlinks=False):
+        dp = pathlib.Path(dirpath)
+        if not dp.is_symlink():
+            dp.chmod(0o755)
+        for name in filenames:
+            fp = dp / name
+            if fp.is_symlink():
+                continue
+            st = fp.lstat()
+            is_exec = bool(st.st_mode & 0o111) or dp == macos_dir
+            fp.chmod(0o755 if is_exec else 0o644)
+
+
+def verify_universal_binary(binary_path: pathlib.Path):
+    archs = set(run(["lipo", "-archs", str(binary_path)], capture=True).split())
+    if archs != {"arm64", "x86_64"}:
+        raise RuntimeError(f"Expected universal arm64+x86_64 for {binary_path}, got {archs}")
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def notarize_file(artifact_path: pathlib.Path) -> dict:
+    account = json.loads(APPLE_ACCOUNT.read_text(encoding="utf-8"))
+    cmd = [
+        "/usr/bin/xcrun",
+        "notarytool",
+        "submit",
+        str(artifact_path),
+        "--key",
+        account["private_key_path"],
+        "--key-id",
+        account["key_id"],
+        "--issuer",
+        account["issuer_id"],
+        "--wait",
+        "--output-format",
+        "json",
+    ]
+    raw = run(cmd, capture=True)
+    data = json.loads(raw)
+    if data.get("status") != "Accepted":
+        raise RuntimeError(f"Notarization failed: {json.dumps(data)}")
+    return {"id": data.get("id"), "status": data.get("status"), "message": data.get("message")}
+
+
+def main():
+    skip_notarize = "--skip-notarize" in sys.argv
+    out_dir = ROOT / "build/release-direct"
+    derived = ROOT / "build/DerivedDataReleaseDirect"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with exclusive_release_lock():
+        print("=== 1. Running SuperCaptureCore tests (-warnings-as-errors) ===")
+        run(["swift", "test", "-Xswiftc", "-warnings-as-errors"], cwd=ROOT / "Packages/SuperCaptureCore")
+
+        print("=== 2. Generating Xcode project & building Universal Release SuperCaptureDirect ===")
+        run(["xcodegen", "generate", "--spec", "project.yml"])
+        run([
+            "xcodebuild",
+            "-project",
+            "SuperCapture.xcodeproj",
+            "-scheme",
+            "SuperCaptureDirect",
+            "-configuration",
+            "Release",
+            "-derivedDataPath",
+            str(derived),
+            "ARCHS=arm64 x86_64",
+            "ONLY_ACTIVE_ARCH=NO",
+            f"DEVELOPMENT_TEAM={TEAM_ID}",
+            f"CODE_SIGN_IDENTITY={DEV_ID_IDENTITY}",
+            "OTHER_CODE_SIGN_FLAGS=--timestamp",
+            "build",
+        ])
+
+        built_app = derived / "Build/Products/Release/SuperCapture Direct.app"
+        staged_app = out_dir / "SuperCapture Direct.app"
+        shutil.copytree(built_app, staged_app, symlinks=True)
+
+        app_bin = staged_app / "Contents/MacOS/SuperCapture Direct"
+        cli_bin = staged_app / "Contents/MacOS/supercapture"
+        verify_universal_binary(app_bin)
+        verify_universal_binary(cli_bin)
+
+        print("=== 3. Normalizing permissions & inside-out Developer ID signing with timestamp ===")
+        normalize_permissions(staged_app)
+        run([
+            "codesign",
+            "--force",
+            "--options",
+            "runtime",
+            "--timestamp",
+            "--sign",
+            DEV_ID_IDENTITY,
+            str(cli_bin),
+        ])
+        run([
+            "codesign",
+            "--force",
+            "--options",
+            "runtime",
+            "--timestamp",
+            "--entitlements",
+            str(ROOT / "Apps/Direct/SuperCaptureDirect.entitlements"),
+            "--sign",
+            DEV_ID_IDENTITY,
+            str(staged_app),
+        ])
+        run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(staged_app)])
+
+        ent = plistlib.loads(subprocess.check_output(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(staged_app)],
+            stderr=subprocess.DEVNULL,
+        ))
+        if ent.get("com.apple.security.get-task-allow"):
+            raise RuntimeError("Release Direct app unexpectedly has get-task-allow")
+
+        print("=== 4. Creating signed DMG ===")
+        dmg_path = out_dir / f"SuperCapture-Direct-{VERSION}-universal.dmg"
+        with tempfile.TemporaryDirectory(prefix="sc-dmg-", dir=str(out_dir)) as tmp:
+            stage = pathlib.Path(tmp)
+            shutil.copytree(staged_app, stage / "SuperCapture Direct.app", symlinks=True)
+            os.symlink("/Applications", stage / "Applications")
+            run([
+                "hdiutil",
+                "create",
+                "-volname",
+                "SuperCapture Direct",
+                "-srcfolder",
+                str(stage),
+                "-ov",
+                "-format",
+                "UDZO",
+                str(dmg_path),
+            ])
+
+        run([
+            "codesign",
+            "--force",
+            "--timestamp",
+            "--sign",
+            DEV_ID_IDENTITY,
+            str(dmg_path),
+        ])
+
+        notary_receipt = {"status": "skipped"}
+        if not skip_notarize:
+            print("=== 5. Submitting DMG to Apple Notary Service (--wait) ===")
+            notary_receipt = notarize_file(dmg_path)
+            print("Notary receipt:", json.dumps(notary_receipt))
+
+            print("=== 6. Stapling ticket onto DMG and .app bundle ===")
+            run(["xcrun", "stapler", "staple", str(dmg_path)])
+            run(["xcrun", "stapler", "validate", str(dmg_path)])
+            run(["xcrun", "stapler", "staple", str(staged_app)])
+            run(["xcrun", "stapler", "validate", str(staged_app)])
+
+            print("=== 7. Verifying Gatekeeper (spctl) on .app and .dmg ===")
+            run(["spctl", "-a", "-vv", "--type", "execute", str(staged_app)])
+            run(["spctl", "-a", "-vv", "--type", "open", "--context", "context:primary-signature", str(dmg_path)])
+
+        print("=== 8. Creating ZIP of stapled .app and SHA256SUMS.txt ===")
+        zip_path = out_dir / f"SuperCapture-Direct-{VERSION}-universal.zip"
+        run(["ditto", "-c", "-k", "--keepParent", str(staged_app), str(zip_path)])
+
+        checksums = [
+            f"{sha256_file(dmg_path)}  {dmg_path.name}",
+            f"{sha256_file(zip_path)}  {zip_path.name}",
+        ]
+        sums_path = out_dir / "SHA256SUMS.txt"
+        sums_path.write_text("\n".join(checksums) + "\n", encoding="utf-8")
+
+        receipt = {
+            "edition": "direct",
+            "version": VERSION,
+            "bundleId": BUNDLE_ID,
+            "teamId": TEAM_ID,
+            "architectures": ["arm64", "x86_64"],
+            "notary": notary_receipt,
+            "artifacts": {
+                dmg_path.name: sha256_file(dmg_path),
+                zip_path.name: sha256_file(zip_path),
+            },
+        }
+        (out_dir / "release-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(receipt, indent=2))
+
+
+if __name__ == "__main__":
+    main()
