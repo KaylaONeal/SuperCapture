@@ -38,6 +38,7 @@
 		7D06F254644D7662B99FABCB /* DistributionCapabilityProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50DDF04D28DECECB7BF911E /* DistributionCapabilityProvider.swift */; };
 		86A0D784F53CF5A1D076CE65 /* AnnotationCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70F084F46B0AE6019B3DB4B /* AnnotationCanvasView.swift */; };
 		87D331AB36F0AB9269878359 /* PaywallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1216CC7034FF1C3F789C7C4B /* PaywallView.swift */; };
+		88634E019E3687BAB347A24E /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1656261155FF7D4B7F1908DB /* PrivacyInfo.xcprivacy */; };
 		92F15AE72DB52F0F759D9B4C /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F96881B9678B90C50D242C14 /* Carbon.framework */; };
 		954B130B2E1C1C2ECF9E2F98 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 812EF7F2F4618F6B8B690A49 /* UniformTypeIdentifiers.framework */; };
 		9564A83ED24CF4B02F80E6AC /* PinnedWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D636897AD3ADBC339473E27A /* PinnedWindowController.swift */; };
@@ -67,6 +68,7 @@
 		F8CDC6EA225D4ADFA3C78EED /* HistoryBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27DAFF7AF28253436C09D01 /* HistoryBrowserView.swift */; };
 		F904BA16002B01380A38074B /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84792C09CBAD6A5225DC99B3 /* DesignTokens.swift */; };
 		F93DF35C903719C4BC67B9A8 /* ScreenCaptureKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B65F38615B54580290ABB6A /* ScreenCaptureKit.framework */; };
+		FCD185ACF6EDC4E912807324 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1656261155FF7D4B7F1908DB /* PrivacyInfo.xcprivacy */; };
 		FD11075793758989653DE1CD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC85A3C0F76BCBAA090D927F /* SettingsView.swift */; };
 /* End PBXBuildFile section */
 
@@ -84,6 +86,7 @@
 		0747C8526AB46F11A5691D60 /* SuperCaptureMAS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SuperCaptureMAS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1216CC7034FF1C3F789C7C4B /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
 		14EA220F4836D80BFF0DC58B /* SuperCaptureCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SuperCaptureCore; path = Packages/SuperCaptureCore; sourceTree = SOURCE_ROOT; };
+		1656261155FF7D4B7F1908DB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		1F3C5E960EA9F6778994B5DD /* SuperCaptureDirect.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SuperCaptureDirect.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		20D8FAE6D59156B576B44067 /* SuperCaptureApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuperCaptureApp.swift; sourceTree = "<group>"; };
 		27537055910EE7CAD6DEB679 /* PinGroupManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinGroupManagerView.swift; sourceTree = "<group>"; };
@@ -295,6 +298,7 @@
 			isa = PBXGroup;
 			children = (
 				6B97042B5C26E28623734AF7 /* Assets.xcassets */,
+				1656261155FF7D4B7F1908DB /* PrivacyInfo.xcprivacy */,
 				8336CD74FF52F28F2EC8AB9D /* SuperCapture.storekit */,
 			);
 			path = Resources;
@@ -425,16 +429,16 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					0BB275BA7C852725F0577ACC = {
-						DevelopmentTeam = "";
-						ProvisioningStyle = Automatic;
+						DevelopmentTeam = 76F7XS4UG9;
+						ProvisioningStyle = Manual;
 					};
 					5BD4AAA465A1DF196864B874 = {
-						DevelopmentTeam = "";
-						ProvisioningStyle = Automatic;
+						DevelopmentTeam = 76F7XS4UG9;
+						ProvisioningStyle = Manual;
 					};
 					A2DC20420A1609474BF30CE0 = {
-						DevelopmentTeam = "";
-						ProvisioningStyle = Automatic;
+						DevelopmentTeam = 76F7XS4UG9;
+						ProvisioningStyle = Manual;
 					};
 				};
 			};
@@ -468,6 +472,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				39F22AA8FC66E78D83DDBAF7 /* Assets.xcassets in Resources */,
+				88634E019E3687BAB347A24E /* PrivacyInfo.xcprivacy in Resources */,
 				D0155E169ADCC4633D65898F /* SuperCapture.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -477,6 +482,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A3E099FC9781EA3A4CD14AA0 /* Assets.xcassets in Resources */,
+				FCD185ACF6EDC4E912807324 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -587,6 +593,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Apps/Direct/SuperCaptureDirect.entitlements;
+				CODE_SIGN_IDENTITY = "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)";
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = Apps/Direct/Info.plist;
@@ -595,7 +602,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.direct;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture.direct;
 				PRODUCT_NAME = "SuperCapture Direct";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISTRIBUTION_DIRECT";
@@ -605,13 +612,14 @@
 		08CF4858E5F527B1B6198501 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_IDENTITY = "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)";
 				COMBINE_HIDPI_IMAGES = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.cli;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture.cli;
 				PRODUCT_NAME = supercapture;
 				SDKROOT = macosx;
 			};
@@ -630,7 +638,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.direct;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture.direct;
 				PRODUCT_NAME = "SuperCapture Direct";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISTRIBUTION_DIRECT";
@@ -650,7 +658,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.mas;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture;
 				PRODUCT_NAME = SuperCapture;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISTRIBUTION_MAS";
@@ -692,10 +700,10 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = 76F7XS4UG9;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -734,7 +742,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.cli;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture.cli;
 				PRODUCT_NAME = supercapture;
 				SDKROOT = macosx;
 			};
@@ -774,11 +782,10 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = 76F7XS4UG9;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -806,6 +813,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Apps/MAS/SuperCaptureMAS.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Distribution: hunan bage intelligent technology Co., LTD (76F7XS4UG9)";
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
 				INFOPLIST_FILE = Apps/MAS/Info.plist;
@@ -814,7 +822,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.supercapture.mas;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.kaylaoneal.SuperCapture;
 				PRODUCT_NAME = SuperCapture;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISTRIBUTION_MAS";

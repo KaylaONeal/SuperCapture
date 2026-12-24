@@ -446,7 +446,7 @@ struct WebImageParserTests {
         #expect(WebImageParser.extract(html: "<img src=\"javascript:alert(1)\">", plainText: nil) == nil)
         #expect(WebImageParser.extract(html: "<img src=\"file:///etc/passwd\">", plainText: nil) == nil)
         #expect(WebImageParser.extract(html: "<img src=\"data:image/svg+xml;base64,\(base64)\">", plainText: nil) == nil)
-        #expect(WebImageParser.extract(html: nil, plainText: "file:///Users/x/secret.png") == nil)
+        #expect(WebImageParser.extract(html: nil, plainText: "file:///Users/example/secret.png") == nil)
         #expect(WebImageParser.extract(html: nil, plainText: "javascript:void(0)") == nil)
         #expect(WebImageParser.extract(html: nil, plainText: "https://") == nil)
         #expect(WebImageParser.extract(html: nil, plainText: "data:image/png;base64,!!!notbase64!!!") == nil)

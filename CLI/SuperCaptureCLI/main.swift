@@ -80,8 +80,10 @@ case .capture, .whiteboard, .repeatLastCapture, .openHistory:
 
     var reply = [UInt8](repeating: 0, count: 16_384)
     let count = read(fd, &reply, reply.count)
-    if count > 0, let text = String(bytes: reply.prefix(count), encoding: .utf8) {
-        print(text, terminator: "")
+    guard count > 0, let text = String(bytes: reply.prefix(count), encoding: .utf8) else {
+        fputs("supercapture: no response received from SuperCapture Direct\n", stderr)
+        exit(1)
     }
-    exit(0)
+    print(text, terminator: "")
+    exit(text.hasPrefix("ERROR:") ? 1 : 0)
 }

@@ -37,8 +37,8 @@ public final class AppCoordinator: ObservableObject {
     private var delayTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
-    private let directLicenseDefaultsKey = "app.supercapture.direct.licenseKey"
-    private let firstInstallDateKey = "app.supercapture.installDate"
+    private let directLicenseDefaultsKey = "io.github.kaylaoneal.SuperCapture.direct.licenseKey"
+    private let firstInstallDateKey = "io.github.kaylaoneal.SuperCapture.installDate"
 
     public init(capabilityProvider: any DistributionCapabilityProvider) {
         self.capabilityProvider = capabilityProvider
@@ -270,6 +270,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func handleHotCorner(_ action: HotCornerAction) {
+        guard ProFeatureGate.isUnlocked(.cliAndHotCorners, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         switch action {
         case .none: break
         case .captureRegion: startRegionCapture(mode: .region)
@@ -623,6 +627,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func toggleSoloFirstPin() {
+        guard ProFeatureGate.isUnlocked(.pinGroupsAndSolo, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         if let activeSolo = pinWorkspace.activeSoloPinID {
             dispatchPin(.toggleSolo(pinID: activeSolo))
         } else if let firstID = pinWorkspace.selectedPinIDs.first ?? pinWorkspace.pins.first?.id {
@@ -820,6 +828,7 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func autoSaveDocument(_ document: AnnotationDocument, baseImage: CGImage?) {
+        guard ProFeatureGate.isUnlocked(.autoSaveAndTemplates, state: entitlementState) else { return }
         guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: true),
               let data = try? renderer.encode(
                 rendered,
@@ -938,6 +947,9 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func handleCLICommand(_ incoming: IncomingCLICommand) -> String {
+        guard ProFeatureGate.isUnlocked(.cliAndHotCorners, state: entitlementState) else {
+            return "ERROR: SuperCapture Pro required for CLI automation"
+        }
         guard let command = try? CLICommandParser.parse(incoming.arguments) else {
             return "ERROR: invalid CLI arguments"
         }
@@ -1012,6 +1024,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func reEditHistoryEntry(_ entry: HistoryEntrySummary) {
+        guard ProFeatureGate.isUnlocked(.reEditHistory, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         Task { [weak self] in
             guard let self,
                   let data = try? await historyStore.loadOriginalImage(id: entry.id),
@@ -1083,6 +1099,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func openGroupManagerWindow() {
+        guard ProFeatureGate.isUnlocked(.pinGroupsAndSolo, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         let host = ObservedGroupManagerHost(coordinator: self)
         groupManagerWindow = presentUtilityWindow(existing: groupManagerWindow, title: "Image Groups & Pins", rootView: host)
     }
@@ -1106,11 +1126,19 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func handleExportPalette() {
+        guard ProFeatureGate.isUnlocked(.customPalettes, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         guard let data = try? preferencesStore.preferences.palette.exportJSON() else { return }
         _ = saveService.saveInteractive(data: data, suggestedFilename: "SuperCapture-Palette.json")
     }
 
     public func handleImportPalette() {
+        guard ProFeatureGate.isUnlocked(.customPalettes, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         if panel.runModal() == .OK,
@@ -1244,12 +1272,12 @@ public final class AppCoordinator: ObservableObject {
         }
 
         let qrFilter = CIFilter(name: "CIQRCodeGenerator")!
-        qrFilter.setValue("https://supercapture.app/self-test".data(using: .utf8), forKey: "inputMessage")
+        qrFilter.setValue("https://kaylaoneal.github.io/SuperCapture/".data(using: .utf8), forKey: "inputMessage")
         let scaledQR = qrFilter.outputImage!.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         let ciCtx = CIContext()
         guard let qrCG = ciCtx.createCGImage(scaledQR, from: scaledQR.extent),
               let barcodes = try? await visionAnalyzer.decodeBarcodes(from: qrCG),
-              barcodes.contains(where: { $0.payload == "https://supercapture.app/self-test" }) else {
+              barcodes.contains(where: { $0.payload == "https://kaylaoneal.github.io/SuperCapture/" }) else {
             fputs("SELF-TEST FAIL: VisionAnalyzer failed QR round-trip\n", stderr)
             return 1
         }

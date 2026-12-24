@@ -1,0 +1,95 @@
+{
+  "identifier" : "A6E9F4D2-3C7B-4B9E-8F11-2D5A7E9C4B10",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : true,
+      "internalID" : "SC_PRO_LIFETIME_001",
+      "localizations" : [
+        {
+          "description" : "One-time purchase to unlock all SuperCapture Pro features permanently.",
+          "displayName" : "SuperCapture Pro Lifetime",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "一次买断，永久解锁 SuperCapture Pro 全部专业功能。",
+          "displayName" : "SuperCapture Pro 永久买断",
+          "locale" : "zh_Hans"
+        }
+      ],
+      "productID" : "io.github.kaylaoneal.SuperCapture.lifetime",
+      "referenceName" : "SuperCapture Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_developerTeamID" : "76F7XS4UG9",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "io.github.kaylaoneal.SuperCapture.pro",
+      "localizations" : [
+        {
+          "customAppName" : "SuperCapture",
+          "description" : "Unlock SuperCapture Pro across your Macs.",
+          "locale" : "en_US"
+        },
+        {
+          "customAppName" : "SuperCapture",
+          "description" : "解锁 SuperCapture Pro 全部专业功能。",
+          "locale" : "zh_Hans"
+        }
+      ],
+      "name" : "SuperCapture Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "3.99",
+          "familyShareable" : true,
+          "groupNumber" : 1,
+          "internalID" : "SC_PRO_YEARLY_001",
+          "introductoryOffer" : {
+            "internalID" : "SC_PRO_YEARLY_INTRO_14D",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P2W"
+          },
+          "localizations" : [
+            {
+              "description" : "14-day free trial, then $3.99 per year for all SuperCapture Pro features.",
+              "displayName" : "SuperCapture Pro Yearly",
+              "locale" : "en_US"
+            },
+            {
+              "description" : "14 天免费试用，之后每年 $3.99 解锁全部 SuperCapture Pro 功能。",
+              "displayName" : "SuperCapture Pro 年付",
+              "locale" : "zh_Hans"
+            }
+          ],
+          "productID" : "io.github.kaylaoneal.SuperCapture.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "SuperCapture Pro Yearly",
+          "subscriptionGroupID" : "io.github.kaylaoneal.SuperCapture.pro",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

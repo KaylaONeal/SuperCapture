@@ -8,7 +8,7 @@ public final class PreferencesStore: ObservableObject {
         didSet { persist() }
     }
 
-    private let defaultsKey = "app.supercapture.preferences.v1"
+    private let defaultsKey = "io.github.kaylaoneal.SuperCapture.preferences.v1"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {

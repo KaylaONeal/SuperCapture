@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SuperCapture — Precision Capture, Floating References &amp; Non-Destructive Annotations for macOS</title>
+  <meta name="description" content="SuperCapture is a native macOS capture, retained-mode annotation, and non-activating floating reference workspace.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <link rel="canonical" href="https://kaylaoneal.github.io/SuperCapture/">
+  <link rel="icon" href="assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <header class="header wrap">
+    <a class="brand" href="index.html">
+      <img src="assets/icon.png" alt="SuperCapture icon" width="34" height="34">
+      SuperCapture
+    </a>
+    <div class="header-right">
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" aria-current="page">
+          <span data-language="en">Overview</span>
+          <span data-language="zh-Hans" hidden>概览</span>
+        </a>
+        <a href="support.html">
+          <span data-language="en">Support</span>
+          <span data-language="zh-Hans" hidden>支持</span>
+        </a>
+        <a href="privacy.html">
+          <span data-language="en">Privacy</span>
+          <span data-language="zh-Hans" hidden>隐私</span>
+        </a>
+        <a href="https://github.com/KaylaONeal/SuperCapture">GitHub</a>
+      </nav>
+      <div class="languages" role="group" aria-label="Language">
+        <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang-btn="zh-Hans" aria-pressed="false">简体中文</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <h1 data-language="en">Capture once. Pin everywhere on macOS.</h1>
+      <h1 data-language="zh-Hans" hidden>一帧精准捕获，随处悬浮参照。</h1>
+      <p class="lead" data-language="en">Pixel-exact ScreenCaptureKit capture with Display P3 color fidelity, retained-mode vector annotations that remain editable in history, offline Apple Vision OCR and QR decoding, and non-activating floating reference panels across every Space.</p>
+      <p class="lead" data-language="zh-Hans" hidden>基于 Apple ScreenCaptureKit 的 Display P3 原生截屏管线，结合保留模式可二次编辑矢量标注、本地离线 Vision OCR 与二维码解码，以及跟随全部虚拟桌面与全屏应用的非激活悬浮贴图工作台。</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/KaylaONeal/SuperCapture/releases">
+          <span data-language="en">Download &amp; Releases</span>
+          <span data-language="zh-Hans" hidden>下载与版本发布</span>
+        </a>
+        <a class="btn" href="https://github.com/KaylaONeal/SuperCapture">
+          <span data-language="en">View Source on GitHub</span>
+          <span data-language="zh-Hans" hidden>查看 GitHub 源码</span>
+        </a>
+      </div>
+      <div class="stage">
+        <img data-language="en" src="assets/hero-en.jpg" alt="SuperCapture macOS capture overlay, Display P3 loupe, and progressive-disclosure annotation HUD">
+        <img data-language="zh-Hans" hidden src="assets/hero-zh.jpg" alt="SuperCapture macOS 截屏叠加层、Display P3 放大镜与渐进式标注工具条">
+      </div>
+    </section>
+
+    <section class="section">
+      <h2 data-language="en">Two native editions, one shared engine</h2>
+      <h2 data-language="zh-Hans" hidden>双发行版本，共用一套核心引擎</h2>
+      <table class="table">
+        <thead>
+          <tr>
+            <th><span data-language="en">Edition</span><span data-language="zh-Hans" hidden>版本</span></th>
+            <th><span data-language="en">Bundle Identifier</span><span data-language="zh-Hans" hidden>Bundle ID</span></th>
+            <th><span data-language="en">Sandbox</span><span data-language="zh-Hans" hidden>应用沙盒</span></th>
+            <th><span data-language="en">Capabilities</span><span data-language="zh-Hans" hidden>核心能力</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Mac App Store</strong></td>
+            <td class="meta">io.github.kaylaoneal.SuperCapture</td>
+            <td><span data-language="en">Strict App Sandbox</span><span data-language="zh-Hans" hidden>严格沙盒</span></td>
+            <td><span data-language="en">ScreenCaptureKit region and window capture, Carbon hotkeys with per-app ignore, Security-Scoped auto-save, Vision OCR/QR, retained-mode annotations, floating pin panels, StoreKit 2 Pro.</span><span data-language="zh-Hans" hidden>ScreenCaptureKit 区域与窗口截屏、免辅助功能权限全局热键及指定应用忽略、安全书签自动保存、本地 Vision OCR/QR、保留模式标注、跨全屏悬浮贴图与 StoreKit 2 订阅/买断。</span></td>
+          </tr>
+          <tr>
+            <td><strong>Direct Full Edition</strong></td>
+            <td class="meta">io.github.kaylaoneal.SuperCapture.direct</td>
+            <td><span data-language="en">Developer ID Notarizable</span><span data-language="zh-Hans" hidden>官网直装（Developer ID 签名）</span></td>
+            <td><span data-language="en">Everything in MAS plus Accessibility UI element hierarchy snapping (AXUIElement), global Hot Corners, and embedded supercapture CLI automation.</span><span data-language="zh-Hans" hidden>包含 MAS 版全部功能，额外提供 AXUIElement 子控件层级探测、全局屏幕触发角，以及内置 supercapture CLI 命令行自动化。</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="section">
+      <h2 data-language="en">Simple, fair pricing</h2>
+      <h2 data-language="zh-Hans" hidden>克制透明的定价方案</h2>
+      <div class="grid-2">
+        <div class="panel">
+          <h3><span data-language="en">14-Day Free Trial</span><span data-language="zh-Hans" hidden>14 天全功能免费试用</span></h3>
+          <div class="price">$0</div>
+          <p data-language="en">Try unlimited pinned windows, image groups, Solo Mode, retained-mode history re-editing, and Vision OCR from day one with no account required.</p>
+          <p data-language="zh-Hans" hidden>下载首日即可体验全部专业功能，包含不限量悬浮贴图、分组与独奏模式、保留模式历史二次编辑及离线 OCR，无需注册账号。</p>
+        </div>
+        <div class="panel">
+          <h3><span data-language="en">Pro Yearly or Pro Lifetime</span><span data-language="zh-Hans" hidden>Pro 年付或永久买断</span></h3>
+          <div class="price">$3.99/yr · $9.99</div>
+          <p data-language="en">Continue with $3.99 per year (auto-renewable via StoreKit 2, cancel anytime in System Settings) or unlock Pro permanently for a one-time $9.99 purchase.</p>
+          <p data-language="zh-Hans" hidden>试用结束后可按需选择 $3.99/年 自动续期订阅（系统设置随时取消），或 $9.99 一次性买断永久解锁全部 Pro 功能。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <span>© 2026 hunan bage intelligent technology Co., LTD.</span>
+    <span><a href="support.html">Support</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/KaylaONeal/SuperCapture">GitHub</a></span>
+  </footer>
+</body>
+</html>

@@ -120,11 +120,17 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             options: .listenOnly,
             eventsOfInterest: mask,
             callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                if type == .mouseMoved, let refcon {
+                if let refcon {
                     let provider = Unmanaged<DirectCapabilityProvider>.fromOpaque(refcon).takeUnretainedValue()
-                    let loc = event.location
-                    Task { @MainActor in
-                        provider.handleMouseMoved(to: loc)
+                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        Task { @MainActor in
+                            provider.reEnableEventTapIfNeeded()
+                        }
+                    } else if type == .mouseMoved {
+                        let loc = event.location
+                        Task { @MainActor in
+                            provider.handleMouseMoved(to: loc)
+                        }
                     }
                 }
                 return Unmanaged.passUnretained(event)
@@ -152,6 +158,12 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             eventTap = nil
         }
         hotCornerHandler = nil
+    }
+
+    private func reEnableEventTapIfNeeded() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
     }
 
     private func handleMouseMoved(to cgLocation: CGPoint) {
@@ -220,18 +232,35 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
                 bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bindResult == 0, listen(fd, 8) == 0 else {
+        guard bindResult == 0, chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
             close(fd)
+            unlink(path)
             return
         }
 
         cliServerSocket = fd
+        cliAcceptSource = Self.makeAcceptSource(fd: fd, onCommand: onCommand)
+    }
+
+    private nonisolated static func makeAcceptSource(
+        fd: Int32,
+        onCommand: @escaping @MainActor (IncomingCLICommand) -> String
+    ) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
         source.setEventHandler {
             var clientAddr = sockaddr()
             var clientLen = socklen_t(MemoryLayout<sockaddr>.size)
             let clientFD = accept(fd, &clientAddr, &clientLen)
             guard clientFD >= 0 else { return }
+
+            var peerUID: uid_t = 0
+            var peerGID: gid_t = 0
+            guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid() else {
+                let err = "ERROR: unauthorized peer\n"
+                _ = err.withCString { write(clientFD, $0, strlen($0)) }
+                close(clientFD)
+                return
+            }
 
             var buffer = [UInt8](repeating: 0, count: 16_384)
             let bytesRead = read(clientFD, &buffer, buffer.count)
@@ -255,7 +284,7 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             }
         }
         source.resume()
-        cliAcceptSource = source
+        return source
     }
 
     public func stopCLIAutomationServer() {

@@ -455,7 +455,7 @@ struct CanvasAndVisionTests {
 
     @Test("VisionAnalyzer decodes real QR code generated with CIQRCodeGenerator")
     func visionDecodesQRCode() async throws {
-        let payload = "https://supercapture.app/test-qr"
+        let payload = "https://kaylaoneal.github.io/SuperCapture/"
         let qrFilter = try #require(CIFilter(name: "CIQRCodeGenerator"))
         qrFilter.setValue(Data(payload.utf8), forKey: "inputMessage")
         qrFilter.setValue("M", forKey: "inputCorrectionLevel")

@@ -4,8 +4,8 @@ import StoreKit
 #endif
 
 public enum SubscriptionProductID: String, CaseIterable, Codable, Hashable, Sendable {
-    case yearly = "com.supercapture.pro.yearly"
-    case lifetime = "com.supercapture.pro.lifetime"
+    case yearly = "io.github.kaylaoneal.SuperCapture.yearly"
+    case lifetime = "io.github.kaylaoneal.SuperCapture.lifetime"
 
     public static var allIDs: [String] {
         allCases.map(\.rawValue)

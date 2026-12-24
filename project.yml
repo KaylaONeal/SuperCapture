@@ -1,6 +1,6 @@
 name: SuperCapture
 options:
-  bundleIdPrefix: app.supercapture
+  bundleIdPrefix: io.github.kaylaoneal
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
@@ -15,10 +15,14 @@ settings:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     ENABLE_HARDENED_RUNTIME: YES
-    CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: ""
-    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: "76F7XS4UG9"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  configs:
+    Debug:
+      CODE_SIGN_STYLE: Manual
+      CODE_SIGN_IDENTITY: "-"
+    Release:
+      CODE_SIGN_STYLE: Manual
 
 targets:
   SuperCaptureMAS:
@@ -32,9 +36,21 @@ targets:
           - "*.plist"
           - "*.entitlements"
       - path: Resources/Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/SuperCapture.storekit
     info:
       path: Apps/MAS/Info.plist
+      properties:
+        CFBundleDisplayName: SuperCapture
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        CFBundleIconFile: AppIcon
+        CFBundleIconName: AppIcon
+        LSApplicationCategoryType: public.app-category.productivity
+        LSUIElement: true
+        NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."
+        NSScreenCaptureUsageDescription: "SuperCapture captures regions and windows you select to create editable annotations and floating reference panels."
     entitlements:
       path: Apps/MAS/SuperCaptureMAS.entitlements
       properties:
@@ -45,9 +61,12 @@ targets:
     settings:
       base:
         PRODUCT_NAME: SuperCapture
-        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.mas
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.kaylaoneal.SuperCapture
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISTRIBUTION_MAS"
         ENABLE_APP_SANDBOX: YES
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: "Apple Distribution: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
     dependencies:
       - package: SuperCaptureCore
         product: SuperCaptureCore
@@ -68,8 +87,22 @@ targets:
           - "*.plist"
           - "*.entitlements"
       - path: Resources/Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: Apps/Direct/Info.plist
+      properties:
+        CFBundleDisplayName: SuperCapture Direct
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        CFBundleIconFile: AppIcon
+        CFBundleIconName: AppIcon
+        LSApplicationCategoryType: public.app-category.productivity
+        LSUIElement: true
+        NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."
+        NSScreenCaptureUsageDescription: "SuperCapture captures regions, windows, and UI elements you select to create editable annotations and floating reference panels."
+        NSAccessibilityUsageDescription: "SuperCapture Direct Edition inspects interface element hierarchies under your cursor for sub-control snapping."
+        NSAppleEventsUsageDescription: "SuperCapture Direct Edition uses Apple Events to send captures to user-selected macOS applications."
     entitlements:
       path: Apps/Direct/SuperCaptureDirect.entitlements
       properties:
@@ -78,9 +111,12 @@ targets:
     settings:
       base:
         PRODUCT_NAME: SuperCapture Direct
-        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.direct
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.kaylaoneal.SuperCapture.direct
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DISTRIBUTION_DIRECT"
         ENABLE_APP_SANDBOX: NO
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
     dependencies:
       - package: SuperCaptureCore
         product: SuperCaptureCore
@@ -111,7 +147,10 @@ targets:
     settings:
       base:
         PRODUCT_NAME: supercapture
-        PRODUCT_BUNDLE_IDENTIFIER: app.supercapture.cli
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.kaylaoneal.SuperCapture.cli
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
     dependencies:
       - package: SuperCaptureCore
         product: SuperCaptureCore
