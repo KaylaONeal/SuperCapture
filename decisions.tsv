@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-24T03:28:43Z	frame	Chose dual-target architecture: shared SuperCaptureCore SPM + MAS sandboxed app + Direct notarizable app with CLI and AX	Isolates App Sandbox restrictions at compile-time capability boundary and lets pure Swift tests prove core behavior without AppKit	project-layout	open
+2026-12-24T03:30:47Z	unit-1	Landed SuperCaptureCore domain types (Geometry, ColorModel, Distribution, AnnotationTypes, AppPreferences) and baseline swift test suite	Lock branded coordinate/color/distribution types before fanning out subsystem workers	Packages/SuperCaptureCore	tests green (7/7)
+2026-12-24T03:30:47Z	assets	image-generator returned HTTP 503 capacity error; pivoted icon pipeline to deterministic CoreGraphics/CoreImage Swift studio renderer	Geometric precision optical viewfinder renders cleaner and deterministically without waiting on unavailable image model	subagent a60204e9	pivoted
