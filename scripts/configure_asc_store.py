@@ -218,7 +218,7 @@ def configure_yearly_subscription(all_territories: list[str]) -> dict:
         "--confirm",
     ], timeout=300)
 
-    existing_intro = asc(["subscriptions", "offers", "introductory", "list", "--subscription-id", sub_id]).get("data", [])
+    existing_intro = asc(["subscriptions", "offers", "introductory", "list", "--subscription-id", sub_id, "--paginate"]).get("data", [])
     if len(existing_intro) < len(all_territories):
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8", newline="") as tf:
             writer = csv.writer(tf)
@@ -249,7 +249,7 @@ def configure_yearly_subscription(all_territories: list[str]) -> dict:
 
     view = asc(["subscriptions", "view", "--id", sub_id])["data"]
     attrs = view["attributes"]
-    intro_count = len(asc(["subscriptions", "offers", "introductory", "list", "--subscription-id", sub_id]).get("data", []))
+    intro_count = len(asc(["subscriptions", "offers", "introductory", "list", "--subscription-id", sub_id, "--paginate"]).get("data", []))
     return {
         "groupId": grp_id,
         "groupVersionId": grp_ver_id,
@@ -355,10 +355,12 @@ def configure_metadata_and_screenshots() -> dict:
         "--skip-existing",
     ], timeout=300)
 
+    en_locs = en_shots.get("localizations", []) if isinstance(en_shots, dict) else []
+    zh_locs = zh_shots.get("localizations", []) if isinstance(zh_shots, dict) else []
     return {
         "localesConfigured": ["en-US", "zh-Hans"],
-        "enScreenshotsUploaded": len(en_shots.get("localizations", [{}])[0].get("results", [])) if isinstance(en_shots, dict) else 0,
-        "zhScreenshotsUploaded": len(zh_shots.get("localizations", [{}])[0].get("results", [])) if isinstance(zh_shots, dict) else 0,
+        "enScreenshotsUploaded": len(en_locs[0].get("results", [])) if en_locs else 0,
+        "zhScreenshotsUploaded": len(zh_locs[0].get("results", [])) if zh_locs else 0,
         "reviewDetailsConfigured": True,
     }
 
