@@ -107,6 +107,10 @@ def cmd_status():
     }, indent=2))
 
 
+HEADER_TOKENS = {"code", "codes", "offer code", "offer_code", "one-time code", "one_time_code"}
+LIVE_APP_STATES = {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION"}
+
+
 def parse_one_time_values(raw_text: str) -> list[str]:
     stripped = raw_text.strip()
     if not stripped:
@@ -116,14 +120,41 @@ def parse_one_time_values(raw_text: str) -> list[str]:
         if isinstance(parsed, dict):
             values = parsed.get("codes") or parsed.get("values") or parsed.get("data") or []
             if isinstance(values, str):
-                return [line.strip() for line in values.splitlines() if line.strip()]
-            return [str(v).strip() for v in values if str(v).strip()]
-        if isinstance(parsed, list):
-            return [str(v).strip() for v in parsed if str(v).strip()]
-    return [line.strip() for line in stripped.splitlines() if line.strip() and not line.strip().lower().startswith("code")]
+                lines = [line.strip() for line in values.splitlines() if line.strip()]
+            else:
+                lines = [str(v).strip() for v in values if str(v).strip()]
+        elif isinstance(parsed, list):
+            lines = [str(v).strip() for v in parsed if str(v).strip()]
+        else:
+            lines = []
+    else:
+        lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+    return [line for line in lines if line.lower() not in HEADER_TOKENS]
+
+
+def slice_codes(codes: list[str], offset: int, limit: int) -> list[str]:
+    tail = codes[offset:]
+    return tail[:limit] if limit > 0 else tail
+
+
+def verify_approval_gates(require_active_app: bool):
+    iap_state = asc_json(["iap", "view", "--id", LIFETIME_IAP_ID]).get("data", {}).get("attributes", {}).get("state")
+    if iap_state != "APPROVED":
+        raise RuntimeError(
+            f"Lifetime IAP {LIFETIME_IAP_ID} state is {iap_state}; Apple requires APPROVED before creating offer code batches."
+        )
+    if require_active_app:
+        versions = asc_json(["versions", "list", "--app", APP_ID]).get("data", [])
+        states = [v.get("attributes", {}).get("appStoreState") for v in versions]
+        if not any(s in LIVE_APP_STATES for s in states):
+            raise RuntimeError(
+                f"App {APP_ID} version states are {states}; Apple requires an active app ({sorted(LIVE_APP_STATES)}) for PRODUCTION one-time codes."
+            )
 
 
 def cmd_create_lifetime_free(args):
+    if args.offset < 0:
+        raise RuntimeError("--offset must be >= 0")
     if args.export_limit < 0:
         raise RuntimeError("--export-limit must be >= 0")
     if args.one_time_quantity < 0:
@@ -135,6 +166,9 @@ def cmd_create_lifetime_free(args):
             )
         if not args.expiration_date:
             raise RuntimeError("--expiration-date YYYY-MM-DD is required for one-time codes")
+
+    if args.custom_code or args.one_time_quantity > 0:
+        verify_approval_gates(require_active_app=(args.one_time_quantity > 0 and args.environment == "PRODUCTION"))
 
     if args.territories.upper() == "ALL":
         territories = [x["id"] for x in asc_json(["pricing", "territories", "list", "--paginate"]).get("data", [])]
@@ -182,7 +216,20 @@ def cmd_create_lifetime_free(args):
     one_time_result = None
     one_time_codes = []
     selected_codes = []
+    all_csv_path = None
     if args.one_time_quantity > 0:
+        existing_batches = asc_json(["iap", "offer-codes", "one-time-codes", "list", "--offer-code-id", offer_id]).get("data", [])
+        active_batches = [
+            b for b in existing_batches
+            if b.get("attributes", {}).get("active") and b.get("attributes", {}).get("environment") == args.environment
+        ]
+        if active_batches and not args.allow_additional_batch:
+            batch_id = active_batches[0]["id"]
+            raise RuntimeError(
+                f"Active {args.environment} one-time batch {batch_id} already exists for {args.name}. "
+                f"Export slices with: python3 -I scripts/manage_offer_codes.py export-one-time --one-time-code-id {batch_id} --offset 0 --export-limit 50 "
+                f"(or pass --allow-additional-batch to mint another batch)."
+            )
         ot_cmd = [
             "iap", "offer-codes", "one-time-codes", "create",
             "--offer-code-id", offer_id,
@@ -192,9 +239,23 @@ def cmd_create_lifetime_free(args):
         ]
         one_time_result = asc_json(ot_cmd)["data"]
         batch_id = one_time_result["id"]
+        print(f"Created one-time batch {batch_id} (quantity={args.one_time_quantity}, environment={args.environment})", file=sys.stderr, flush=True)
         raw_vals = asc_raw(["iap", "offer-codes", "one-time-codes", "values", "--one-time-code-id", batch_id])
         one_time_codes = parse_one_time_values(raw_vals)
-        selected_codes = one_time_codes[:args.export_limit] if args.export_limit > 0 else one_time_codes
+        selected_codes = slice_codes(one_time_codes, args.offset, args.export_limit)
+        if args.offset > 0 or (args.export_limit > 0 and len(selected_codes) < len(one_time_codes)):
+            all_csv_path = ROOT / f"build/store-export/offer-codes-{args.name}-{batch_id}-all.csv"
+            all_rows = [
+                {
+                    "type": "one_time",
+                    "code": code,
+                    "redeem_url": redeem_url(code),
+                    "quantity": "1",
+                    "expiration_date": args.expiration_date,
+                }
+                for code in one_time_codes
+            ]
+            write_private_csv(all_csv_path, ["type", "code", "redeem_url", "quantity", "expiration_date"], all_rows)
         for code in selected_codes:
             rows.append({
                 "type": "one_time",
@@ -215,24 +276,39 @@ def cmd_create_lifetime_free(args):
         "customCode": custom_result.get("attributes", {}).get("customCode") if custom_result else None,
         "oneTimeBatchId": one_time_result["id"] if one_time_result else None,
         "oneTimeCodesTotal": len(one_time_codes),
-        "oneTimeCodesExported": len(selected_codes) if one_time_codes else 0,
+        "oneTimeCodesOffset": args.offset,
+        "oneTimeCodesExported": len(selected_codes),
         "csvPath": str(out_csv) if rows else None,
+        "allCodesCsvPath": str(all_csv_path) if all_csv_path else None,
     }, indent=2))
 
 
 def cmd_export_one_time(args):
+    if args.offset < 0:
+        raise RuntimeError("--offset must be >= 0")
     if args.export_limit < 0:
         raise RuntimeError("--export-limit must be >= 0")
+    expiration_date = args.expiration_date or ""
+    if not expiration_date:
+        batch_info = asc_json(["iap", "offer-codes", "one-time-codes", "view", "--one-time-code-id", args.one_time_code_id])
+        expiration_date = batch_info.get("data", {}).get("attributes", {}).get("expirationDate", "")
     raw_vals = asc_raw(["iap", "offer-codes", "one-time-codes", "values", "--one-time-code-id", args.one_time_code_id])
     codes = parse_one_time_values(raw_vals)
-    selected = codes[:args.export_limit] if args.export_limit > 0 else codes
+    selected = slice_codes(codes, args.offset, args.export_limit)
     rows = [
-        {"type": "one_time", "code": c, "redeem_url": redeem_url(c), "quantity": "1", "expiration_date": ""}
+        {"type": "one_time", "code": c, "redeem_url": redeem_url(c), "quantity": "1", "expiration_date": expiration_date}
         for c in selected
     ]
     out_csv = pathlib.Path(args.out_csv) if args.out_csv else (ROOT / f"build/store-export/offer-codes-{args.one_time_code_id}.csv")
     write_private_csv(out_csv, ["type", "code", "redeem_url", "quantity", "expiration_date"], rows)
-    print(json.dumps({"oneTimeBatchId": args.one_time_code_id, "total": len(codes), "exported": len(selected), "csvPath": str(out_csv)}, indent=2))
+    print(json.dumps({
+        "oneTimeBatchId": args.one_time_code_id,
+        "total": len(codes),
+        "offset": args.offset,
+        "exported": len(selected),
+        "expirationDate": expiration_date,
+        "csvPath": str(out_csv),
+    }, indent=2))
 
 
 def main():
@@ -248,14 +324,18 @@ def main():
     p_create.add_argument("--custom-code", default=None, help="Optional reusable custom code (e.g. SUPERFREE2026)")
     p_create.add_argument("--custom-quantity", type=int, default=100, help="Max redemptions for custom code")
     p_create.add_argument("--one-time-quantity", type=int, default=0, help="Count of unique one-time use codes to generate (Apple valid values: 500..25000)")
-    p_create.add_argument("--export-limit", type=int, default=0, help="Optional limit on number of one-time codes written to CSV (e.g. 50 from a 500-code batch)")
+    p_create.add_argument("--offset", type=int, default=0, help="Starting index into one-time codes for CSV export")
+    p_create.add_argument("--export-limit", type=int, default=0, help="Optional limit on number of one-time codes written to CSV (full batch is also archived)")
+    p_create.add_argument("--allow-additional-batch", action="store_true", help="Allow minting a new one-time batch even when an active batch already exists")
     p_create.add_argument("--expiration-date", default=None, help="Expiration date YYYY-MM-DD")
     p_create.add_argument("--environment", choices=["PRODUCTION", "SANDBOX"], default="PRODUCTION")
     p_create.add_argument("--out-csv", default=None, help="Private CSV export path (0600)")
 
     p_export = sub.add_parser("export-one-time", help="Export values for an existing one-time-use batch")
     p_export.add_argument("--one-time-code-id", required=True)
+    p_export.add_argument("--offset", type=int, default=0, help="Starting index into one-time codes for CSV export")
     p_export.add_argument("--export-limit", type=int, default=0, help="Optional limit on number of codes written to CSV")
+    p_export.add_argument("--expiration-date", default=None, help="Optional override expiration date YYYY-MM-DD")
     p_export.add_argument("--out-csv", default=None)
 
     args = parser.parse_args()
