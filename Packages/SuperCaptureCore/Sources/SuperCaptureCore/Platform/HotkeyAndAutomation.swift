@@ -1,5 +1,186 @@
 import Foundation
 
+public struct CarbonModifierFlags: OptionSet, Codable, Hashable, Sendable {
+    public let rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    public static let command = CarbonModifierFlags(rawValue: 0x0100)
+    public static let shift = CarbonModifierFlags(rawValue: 0x0200)
+    public static let option = CarbonModifierFlags(rawValue: 0x0800)
+    public static let control = CarbonModifierFlags(rawValue: 0x1000)
+    public static let supportedMask: CarbonModifierFlags = [.command, .shift, .option, .control]
+
+    public var hasNonShiftModifier: Bool {
+        contains(.command) || contains(.option) || contains(.control)
+    }
+
+    public var canonicalSymbolString: String {
+        var symbols = ""
+        if contains(.control) { symbols.append("⌃") }
+        if contains(.option) { symbols.append("⌥") }
+        if contains(.shift) { symbols.append("⇧") }
+        if contains(.command) { symbols.append("⌘") }
+        return symbols
+    }
+}
+
+public enum HotkeyValidationError: Error, Equatable, Sendable {
+    case missingRequiredModifier
+    case reservedSystemShortcut
+    case unsupportedKeyCode(UInt32)
+}
+
+public enum HotkeyCatalog {
+    private struct KeySpec: Sendable {
+        let label: String
+        let menuKeyEquivalent: String?
+        let isFunctionKey: Bool
+
+        init(_ label: String, menuKeyEquivalent: String? = nil, isFunctionKey: Bool = false) {
+            self.label = label
+            self.menuKeyEquivalent = menuKeyEquivalent
+            self.isFunctionKey = isFunctionKey
+        }
+    }
+
+    private static let keySpecs: [UInt32: KeySpec] = [
+        0: KeySpec("A", menuKeyEquivalent: "a"),
+        1: KeySpec("S", menuKeyEquivalent: "s"),
+        2: KeySpec("D", menuKeyEquivalent: "d"),
+        3: KeySpec("F", menuKeyEquivalent: "f"),
+        4: KeySpec("H", menuKeyEquivalent: "h"),
+        5: KeySpec("G", menuKeyEquivalent: "g"),
+        6: KeySpec("Z", menuKeyEquivalent: "z"),
+        7: KeySpec("X", menuKeyEquivalent: "x"),
+        8: KeySpec("C", menuKeyEquivalent: "c"),
+        9: KeySpec("V", menuKeyEquivalent: "v"),
+        11: KeySpec("B", menuKeyEquivalent: "b"),
+        12: KeySpec("Q", menuKeyEquivalent: "q"),
+        13: KeySpec("W", menuKeyEquivalent: "w"),
+        14: KeySpec("E", menuKeyEquivalent: "e"),
+        15: KeySpec("R", menuKeyEquivalent: "r"),
+        16: KeySpec("Y", menuKeyEquivalent: "y"),
+        17: KeySpec("T", menuKeyEquivalent: "t"),
+        18: KeySpec("1", menuKeyEquivalent: "1"),
+        19: KeySpec("2", menuKeyEquivalent: "2"),
+        20: KeySpec("3", menuKeyEquivalent: "3"),
+        21: KeySpec("4", menuKeyEquivalent: "4"),
+        22: KeySpec("6", menuKeyEquivalent: "6"),
+        23: KeySpec("5", menuKeyEquivalent: "5"),
+        24: KeySpec("=", menuKeyEquivalent: "="),
+        25: KeySpec("9", menuKeyEquivalent: "9"),
+        26: KeySpec("7", menuKeyEquivalent: "7"),
+        27: KeySpec("-", menuKeyEquivalent: "-"),
+        28: KeySpec("8", menuKeyEquivalent: "8"),
+        29: KeySpec("0", menuKeyEquivalent: "0"),
+        30: KeySpec("]", menuKeyEquivalent: "]"),
+        31: KeySpec("O", menuKeyEquivalent: "o"),
+        32: KeySpec("U", menuKeyEquivalent: "u"),
+        33: KeySpec("[", menuKeyEquivalent: "["),
+        34: KeySpec("I", menuKeyEquivalent: "i"),
+        35: KeySpec("P", menuKeyEquivalent: "p"),
+        36: KeySpec("↩"),
+        37: KeySpec("L", menuKeyEquivalent: "l"),
+        38: KeySpec("J", menuKeyEquivalent: "j"),
+        39: KeySpec("'", menuKeyEquivalent: "'"),
+        40: KeySpec("K", menuKeyEquivalent: "k"),
+        41: KeySpec(";", menuKeyEquivalent: ";"),
+        42: KeySpec("\\", menuKeyEquivalent: "\\"),
+        43: KeySpec(",", menuKeyEquivalent: ","),
+        44: KeySpec("/", menuKeyEquivalent: "/"),
+        45: KeySpec("N", menuKeyEquivalent: "n"),
+        46: KeySpec("M", menuKeyEquivalent: "m"),
+        47: KeySpec(".", menuKeyEquivalent: "."),
+        48: KeySpec("⇥"),
+        49: KeySpec("Space", menuKeyEquivalent: " "),
+        50: KeySpec("`", menuKeyEquivalent: "`"),
+        64: KeySpec("F17", isFunctionKey: true),
+        79: KeySpec("F18", isFunctionKey: true),
+        80: KeySpec("F19", isFunctionKey: true),
+        82: KeySpec("Num 0"),
+        83: KeySpec("Num 1"),
+        84: KeySpec("Num 2"),
+        85: KeySpec("Num 3"),
+        86: KeySpec("Num 4"),
+        87: KeySpec("Num 5"),
+        88: KeySpec("Num 6"),
+        89: KeySpec("Num 7"),
+        90: KeySpec("F20", isFunctionKey: true),
+        91: KeySpec("Num 8"),
+        92: KeySpec("Num 9"),
+        96: KeySpec("F5", isFunctionKey: true),
+        97: KeySpec("F6", isFunctionKey: true),
+        98: KeySpec("F7", isFunctionKey: true),
+        99: KeySpec("F3", isFunctionKey: true),
+        100: KeySpec("F8", isFunctionKey: true),
+        101: KeySpec("F9", isFunctionKey: true),
+        103: KeySpec("F11", isFunctionKey: true),
+        105: KeySpec("F13", isFunctionKey: true),
+        106: KeySpec("F16", isFunctionKey: true),
+        107: KeySpec("F14", isFunctionKey: true),
+        109: KeySpec("F10", isFunctionKey: true),
+        111: KeySpec("F12", isFunctionKey: true),
+        113: KeySpec("F15", isFunctionKey: true),
+        118: KeySpec("F4", isFunctionKey: true),
+        120: KeySpec("F2", isFunctionKey: true),
+        122: KeySpec("F1", isFunctionKey: true),
+        123: KeySpec("←"),
+        124: KeySpec("→"),
+        125: KeySpec("↓"),
+        126: KeySpec("↑")
+    ]
+
+    private static let reservedCommandKeyCodes: Set<UInt32> = [12, 13, 4, 48, 49]
+
+    public static func isFunctionKey(_ keyCode: UInt32) -> Bool {
+        keySpecs[keyCode]?.isFunctionKey ?? false
+    }
+
+    public static func keyLabel(for keyCode: UInt32) -> String? {
+        keySpecs[keyCode]?.label
+    }
+
+    public static func menuKeyEquivalent(for keyCode: UInt32) -> String? {
+        keySpecs[keyCode]?.menuKeyEquivalent
+    }
+
+    public static func makeKeyCombo(
+        keyCode: UInt32,
+        carbonModifiers: UInt32
+    ) -> Result<KeyCombo, HotkeyValidationError> {
+        guard let label = keyLabel(for: keyCode) else {
+            return .failure(.unsupportedKeyCode(keyCode))
+        }
+        let modifiers = CarbonModifierFlags(rawValue: carbonModifiers).intersection(.supportedMask)
+        if !isFunctionKey(keyCode) && !modifiers.hasNonShiftModifier {
+            return .failure(.missingRequiredModifier)
+        }
+        if modifiers == .command && reservedCommandKeyCodes.contains(keyCode) {
+            return .failure(.reservedSystemShortcut)
+        }
+        return .success(
+            KeyCombo(
+                keyCode: keyCode,
+                modifiers: modifiers.rawValue,
+                displayLabel: "\(modifiers.canonicalSymbolString)\(label)"
+            )
+        )
+    }
+}
+
+public struct HotkeyAssignmentOutcome: Equatable, Sendable {
+    public let updatedHotkeys: [HotkeyAction: KeyCombo]
+    public let displacedAction: HotkeyAction?
+
+    public init(updatedHotkeys: [HotkeyAction: KeyCombo], displacedAction: HotkeyAction?) {
+        self.updatedHotkeys = updatedHotkeys
+        self.displacedAction = displacedAction
+    }
+}
+
 public struct HotkeyRegistrationPlan: Equatable, Hashable, Sendable {
     public let isSuspended: Bool
     public let suspendedByBundleID: String?
@@ -80,6 +261,39 @@ public struct HotkeyRouter: Hashable, Sendable {
             toRegister: toRegister,
             toUnregister: toUnregister
         )
+    }
+
+    public static func assign(
+        _ combo: KeyCombo,
+        to action: HotkeyAction,
+        in hotkeys: [HotkeyAction: KeyCombo]
+    ) -> HotkeyAssignmentOutcome {
+        var updated = hotkeys
+        let targetModifiers = CarbonModifierFlags(rawValue: combo.modifiers).intersection(.supportedMask)
+        var displacedAction: HotkeyAction?
+
+        for candidate in HotkeyAction.allCases where candidate != action {
+            guard let existing = updated[candidate] else { continue }
+            let existingModifiers = CarbonModifierFlags(rawValue: existing.modifiers).intersection(.supportedMask)
+            if existing.keyCode == combo.keyCode && existingModifiers == targetModifiers {
+                updated.removeValue(forKey: candidate)
+                if displacedAction == nil {
+                    displacedAction = candidate
+                }
+            }
+        }
+
+        updated[action] = combo
+        return HotkeyAssignmentOutcome(updatedHotkeys: updated, displacedAction: displacedAction)
+    }
+
+    public static func clear(
+        _ action: HotkeyAction,
+        in hotkeys: [HotkeyAction: KeyCombo]
+    ) -> [HotkeyAction: KeyCombo] {
+        var updated = hotkeys
+        updated.removeValue(forKey: action)
+        return updated
     }
 
     private static func normalizeBundleID(_ bundleID: String) -> String {

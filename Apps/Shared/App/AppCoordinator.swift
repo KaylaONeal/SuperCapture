@@ -192,8 +192,26 @@ public final class AppCoordinator: ObservableObject {
             menu.addItem(.sectionHeader(title: title))
         }
 
-        func addItem(_ title: String, symbol: String, key: String = "", action: Selector) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        func addItem(
+            _ title: String,
+            symbol: String,
+            key: String = "",
+            hotkeyAction: HotkeyAction? = nil,
+            action: Selector
+        ) {
+            let item: NSMenuItem
+            if let hotkeyAction {
+                if let combo = preferencesStore.preferences.hotkeys[hotkeyAction],
+                   let equivalent = HotkeyCatalog.menuKeyEquivalent(for: combo.keyCode) {
+                    item = NSMenuItem(title: title, action: action, keyEquivalent: equivalent)
+                    item.keyEquivalentModifierMask = Self.menuModifierMask(from: combo.modifiers)
+                } else {
+                    item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                    item.keyEquivalentModifierMask = []
+                }
+            } else {
+                item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            }
             item.target = self
             if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
                 img.isTemplate = true
@@ -203,27 +221,27 @@ public final class AppCoordinator: ObservableObject {
         }
 
         addHeader("Capture")
-        addItem("Region Capture", symbol: "viewfinder", key: "1", action: #selector(menuCaptureRegion))
-        addItem("Active Window Capture", symbol: "macwindow", key: "2", action: #selector(menuCaptureActiveWindow))
-        addItem("Super-Snip", symbol: "scope", action: #selector(menuSuperSnip))
-        addItem("Delayed Capture (\(preferencesStore.preferences.delaySeconds)s)", symbol: "timer", action: #selector(menuDelayedCapture))
-        addItem("Repeat Last Capture", symbol: "arrow.clockwise", key: "r", action: #selector(menuRepeatLastCapture))
+        addItem("Region Capture", symbol: "viewfinder", hotkeyAction: .captureRegion, action: #selector(menuCaptureRegion))
+        addItem("Active Window Capture", symbol: "macwindow", hotkeyAction: .captureActiveWindow, action: #selector(menuCaptureActiveWindow))
+        addItem("Super-Snip", symbol: "scope", hotkeyAction: .superSnip, action: #selector(menuSuperSnip))
+        addItem("Delayed Capture (\(preferencesStore.preferences.delaySeconds)s)", symbol: "timer", hotkeyAction: .delayedCapture, action: #selector(menuDelayedCapture))
+        addItem("Repeat Last Capture", symbol: "arrow.clockwise", hotkeyAction: .repeatLastCapture, action: #selector(menuRepeatLastCapture))
 
         menu.addItem(.separator())
         addHeader("Intelligence")
-        addItem("Extract Text (OCR)", symbol: "text.viewfinder", key: "o", action: #selector(menuCaptureOCR))
-        addItem("Decode Barcode / QR", symbol: "qrcode.viewfinder", action: #selector(menuCaptureQR))
+        addItem("Extract Text (OCR)", symbol: "text.viewfinder", hotkeyAction: .ocrCapture, action: #selector(menuCaptureOCR))
+        addItem("Decode Barcode / QR", symbol: "qrcode.viewfinder", hotkeyAction: .qrCapture, action: #selector(menuCaptureQR))
 
         menu.addItem(.separator())
         addHeader("Workspace & Pins")
-        addItem("Pin Clipboard", symbol: "pin", key: "3", action: #selector(menuPinClipboard))
+        addItem("Pin Clipboard", symbol: "pin", hotkeyAction: .pinClipboard, action: #selector(menuPinClipboard))
         addItem("New Editable Color Card", symbol: "swatchpalette", action: #selector(menuNewColorCard))
-        addItem("Whiteboard Mode", symbol: "rectangle.and.pencil.and.ellipsis", key: "w", action: #selector(menuWhiteboard))
-        addItem("Transparent Whiteboard", symbol: "checkerboard.rectangle", action: #selector(menuTransparentWhiteboard))
+        addItem("Whiteboard Mode", symbol: "rectangle.and.pencil.and.ellipsis", hotkeyAction: .openWhiteboard, action: #selector(menuWhiteboard))
+        addItem("Transparent Whiteboard", symbol: "checkerboard.rectangle", hotkeyAction: .openTransparentWhiteboard, action: #selector(menuTransparentWhiteboard))
         addItem("Join Shared Whiteboard…", symbol: "person.2.wave.2", action: #selector(menuJoinSharedWhiteboard))
         menu.addItem(.separator())
         addItem("Pin Groups & Workspace (\(pinWorkspace.pins.count))", symbol: "square.stack.3d.up", action: #selector(menuOpenGroupManager))
-        addItem("Capture History (\(historyEntries.count))", symbol: "clock.arrow.circlepath", key: "h", action: #selector(menuOpenHistory))
+        addItem("Capture History (\(historyEntries.count))", symbol: "clock.arrow.circlepath", hotkeyAction: .openHistory, action: #selector(menuOpenHistory))
 
         menu.addItem(.separator())
         addItem("Settings…", symbol: "gearshape", key: ",", action: #selector(menuOpenSettings))
@@ -233,6 +251,16 @@ public final class AppCoordinator: ObservableObject {
         addItem("Quit SuperCapture", symbol: "power", key: "q", action: #selector(menuQuit))
 
         return menu
+    }
+
+    private static func menuModifierMask(from carbonModifiers: UInt32) -> NSEvent.ModifierFlags {
+        let flags = CarbonModifierFlags(rawValue: carbonModifiers).intersection(.supportedMask)
+        var mask: NSEvent.ModifierFlags = []
+        if flags.contains(.command) { mask.insert(.command) }
+        if flags.contains(.shift) { mask.insert(.shift) }
+        if flags.contains(.option) { mask.insert(.option) }
+        if flags.contains(.control) { mask.insert(.control) }
+        return mask
     }
 
     private func proMenuTitle() -> String {
@@ -1125,7 +1153,7 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func openSettingsWindow() {
-        let host = ObservedSettingsHost(coordinator: self)
+        let host = ObservedSettingsHost(coordinator: self, hotkeyManager: hotkeyManager)
         settingsWindow = presentUtilityWindow(
             existing: settingsWindow,
             spec: UtilityWindowSpec(
@@ -1137,7 +1165,11 @@ public final class AppCoordinator: ObservableObject {
                 transparentTitlebar: false,
                 autosaveName: "SuperCapture.SettingsWindow"
             ),
-            rootView: host
+            rootView: host,
+            releaseContentOnClose: false,
+            onClose: { [weak self] in
+                self?.hotkeyManager.setRecordingSuspended(false)
+            }
         )
     }
 
@@ -1472,6 +1504,7 @@ public final class AppCoordinator: ObservableObject {
         existing: NSWindow?,
         spec: UtilityWindowSpec,
         rootView: V,
+        releaseContentOnClose: Bool = true,
         onClose: (@MainActor () -> Void)? = nil
     ) -> NSWindow {
         if let existing {
@@ -1521,8 +1554,10 @@ public final class AppCoordinator: ObservableObject {
         if let onClose {
             let windowID = ObjectIdentifier(window)
             let delegate = UtilityWindowCloseDelegate { [weak self, weak window] in
-                self?.utilityWindowDelegates.removeValue(forKey: windowID)
-                window?.contentViewController = nil
+                if releaseContentOnClose {
+                    self?.utilityWindowDelegates.removeValue(forKey: windowID)
+                    window?.contentViewController = nil
+                }
                 onClose()
             }
             utilityWindowDelegates[windowID] = delegate
@@ -1609,18 +1644,23 @@ public final class AppCoordinator: ObservableObject {
 
 private struct ObservedSettingsHost: View {
     @ObservedObject var coordinator: AppCoordinator
+    @ObservedObject var hotkeyManager: CarbonHotkeyManager
 
     var body: some View {
         SettingsView(
             store: coordinator.preferencesStore,
             channel: coordinator.capabilityProvider.channel,
             entitlementState: coordinator.entitlementState,
+            failedHotkeyActions: hotkeyManager.failedRegistrations,
             onSelectAutoSaveFolder: { coordinator.handleSelectAutoSaveFolder() },
             onExportPalette: { coordinator.handleExportPalette() },
             onImportPalette: { coordinator.handleImportPalette() },
             onOpenPermissions: { coordinator.openPermissionsWindow() },
             onOpenPaywall: { coordinator.openPaywallWindow() },
-            onPurgeHistory: { coordinator.handlePurgeHistory() }
+            onPurgeHistory: { coordinator.handlePurgeHistory() },
+            onHotkeyRecordingChanged: { suspended in
+                hotkeyManager.setRecordingSuspended(suspended)
+            }
         )
     }
 }

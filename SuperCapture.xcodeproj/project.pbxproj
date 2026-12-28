@@ -24,6 +24,7 @@
 		31AC66B41463818DD30D511E /* ColorPaletteBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28F5B13BA4D664B8DB633101 /* ColorPaletteBar.swift */; };
 		3425C87CDFE63C557AF29F62 /* FloatingPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75B7276E8AE2F94114F7AC86 /* FloatingPanelWindow.swift */; };
 		39F22AA8FC66E78D83DDBAF7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6B97042B5C26E28623734AF7 /* Assets.xcassets */; };
+		48D0E84F93A34CFC76488693 /* HotkeyRecorderControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 849B2CF0201B13805379CDCA /* HotkeyRecorderControl.swift */; };
 		49874E238B3983184BE7009D /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84792C09CBAD6A5225DC99B3 /* DesignTokens.swift */; };
 		4C4C49B94D37B58889DFC0BC /* DistributionCapabilityProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50DDF04D28DECECB7BF911E /* DistributionCapabilityProvider.swift */; };
 		4EB2049796086BF5F0E482B3 /* MenuBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BB6C8AE7D5449AE369FEFB6 /* MenuBarController.swift */; };
@@ -50,6 +51,7 @@
 		9564A83ED24CF4B02F80E6AC /* PinnedWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D636897AD3ADBC339473E27A /* PinnedWindowController.swift */; };
 		978FC27504D7EB24AFED4891 /* TransientHUDController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */; };
 		97F774715933F9FDA429D80D /* PreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C7F0592E7970777741B2B1 /* PreferencesStore.swift */; };
+		9939EC0A2208F3E61EAF0A50 /* HotkeyRecorderControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 849B2CF0201B13805379CDCA /* HotkeyRecorderControl.swift */; };
 		9A64E2B33A00CD6E19F1975C /* SuperCaptureApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20D8FAE6D59156B576B44067 /* SuperCaptureApp.swift */; };
 		A3E099FC9781EA3A4CD14AA0 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6B97042B5C26E28623734AF7 /* Assets.xcassets */; };
 		A82BD90AB6F01C3B50A7FBC7 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6999B17BD0FC8EC5957AC68 /* main.swift */; };
@@ -118,6 +120,7 @@
 		7F3B532C201E8A4A3122C5DC /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		812EF7F2F4618F6B8B690A49 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
 		84792C09CBAD6A5225DC99B3 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+		849B2CF0201B13805379CDCA /* HotkeyRecorderControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyRecorderControl.swift; sourceTree = "<group>"; };
 		91C48F2395DDB0A723CAB0B2 /* CarbonHotkeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbonHotkeyManager.swift; sourceTree = "<group>"; };
 		9BD7965E779EE6622E0281BF /* DirectCapabilityProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectCapabilityProvider.swift; sourceTree = "<group>"; };
 		9DB4E0DC1CB0A449DA636223 /* supercapture */ = {isa = PBXFileReference; includeInIndex = 0; path = supercapture; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -381,6 +384,7 @@
 		FF9224B35F58B60C0B998982 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				849B2CF0201B13805379CDCA /* HotkeyRecorderControl.swift */,
 				BC85A3C0F76BCBAA090D927F /* SettingsView.swift */,
 			);
 			path = Settings;
@@ -557,6 +561,7 @@
 				4C4C49B94D37B58889DFC0BC /* DistributionCapabilityProvider.swift in Sources */,
 				3425C87CDFE63C557AF29F62 /* FloatingPanelWindow.swift in Sources */,
 				50FC12E7D737E954CDD8596B /* HistoryBrowserView.swift in Sources */,
+				48D0E84F93A34CFC76488693 /* HotkeyRecorderControl.swift in Sources */,
 				C734C43EF205A3311A69F673 /* MagnifierLoupeView.swift in Sources */,
 				B241B2BDC8CCDC9BAC6770D6 /* MenuBarController.swift in Sources */,
 				27309A01CD0A9313BA7BD0AB /* MultipeerWhiteboardService.swift in Sources */,
@@ -597,6 +602,7 @@
 				7D06F254644D7662B99FABCB /* DistributionCapabilityProvider.swift in Sources */,
 				BD0ABF794F9516D460F889A1 /* FloatingPanelWindow.swift in Sources */,
 				F8CDC6EA225D4ADFA3C78EED /* HistoryBrowserView.swift in Sources */,
+				9939EC0A2208F3E61EAF0A50 /* HotkeyRecorderControl.swift in Sources */,
 				EDEA328C199046277A19387B /* MASCapabilityProvider.swift in Sources */,
 				6B13305704B8C07EB09D8BFF /* MagnifierLoupeView.swift in Sources */,
 				4EB2049796086BF5F0E482B3 /* MenuBarController.swift in Sources */,

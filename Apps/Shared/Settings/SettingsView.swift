@@ -6,17 +6,22 @@ public struct SettingsView: View {
     @ObservedObject public var store: PreferencesStore
     public let channel: DistributionChannel
     public let entitlementState: EntitlementState
+    public let failedHotkeyActions: Set<HotkeyAction>
     public let onSelectAutoSaveFolder: () -> Void
     public let onExportPalette: () -> Void
     public let onImportPalette: () -> Void
     public let onOpenPermissions: () -> Void
     public let onOpenPaywall: () -> Void
     public let onPurgeHistory: () -> Void
+    public let onHotkeyRecordingChanged: (Bool) -> Void
 
     @State private var selectedSection: SettingsSection? = .general
     @State private var newIgnoredBundleID = ""
     @State private var newPrivacyBundleID = ""
     @State private var showPurgeConfirm = false
+    @State private var recordingAction: HotkeyAction?
+    @State private var hotkeyStatusNotice: String?
+    @State private var hotkeyStatusIsError = false
 
     private enum SettingsSection: String, CaseIterable, Identifiable {
         case general = "General"
@@ -55,22 +60,26 @@ public struct SettingsView: View {
         store: PreferencesStore,
         channel: DistributionChannel,
         entitlementState: EntitlementState,
+        failedHotkeyActions: Set<HotkeyAction> = [],
         onSelectAutoSaveFolder: @escaping () -> Void,
         onExportPalette: @escaping () -> Void,
         onImportPalette: @escaping () -> Void,
         onOpenPermissions: @escaping () -> Void,
         onOpenPaywall: @escaping () -> Void,
-        onPurgeHistory: @escaping () -> Void
+        onPurgeHistory: @escaping () -> Void,
+        onHotkeyRecordingChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.store = store
         self.channel = channel
         self.entitlementState = entitlementState
+        self.failedHotkeyActions = failedHotkeyActions
         self.onSelectAutoSaveFolder = onSelectAutoSaveFolder
         self.onExportPalette = onExportPalette
         self.onImportPalette = onImportPalette
         self.onOpenPermissions = onOpenPermissions
         self.onOpenPaywall = onOpenPaywall
         self.onPurgeHistory = onPurgeHistory
+        self.onHotkeyRecordingChanged = onHotkeyRecordingChanged
     }
 
     public var body: some View {
@@ -101,6 +110,29 @@ public struct SettingsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 620, minHeight: 440)
+        .onChange(of: recordingAction) { _, newValue in
+            onHotkeyRecordingChanged(newValue != nil)
+        }
+        .onChange(of: selectedSection) { _, newSection in
+            if newSection != .hotkeys {
+                stopHotkeyRecording()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            if let window = notification.object as? NSWindow,
+               window.title == "SuperCapture Settings" || window.isKeyWindow {
+                stopHotkeyRecording()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            stopHotkeyRecording()
+        }
+        .onDisappear {
+            if recordingAction != nil {
+                recordingAction = nil
+                onHotkeyRecordingChanged(false)
+            }
+        }
         .confirmationDialog(
             "Purge All Local History?",
             isPresented: $showPurgeConfirm,
@@ -237,17 +269,64 @@ public struct SettingsView: View {
         Form {
             Section {
                 ForEach(HotkeyAction.allCases, id: \.self) { action in
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(hotkeyLabel(action))
                         Spacer()
-                        if let binding = store.preferences.hotkeys[action] {
-                            KeycapBadge(binding.displayLabel)
-                        } else {
-                            Text("Unassigned")
-                                .font(.system(size: 11.5))
+                        if failedHotkeyActions.contains(action) {
+                            StudioStatusPill(
+                                "System Conflict",
+                                icon: "exclamationmark.triangle",
+                                tint: StudioTheme.amber
+                            )
+                            .help("Another application or macOS shortcut is already using this combination")
+                        }
+                        HotkeyRecorderControl(
+                            binding: store.preferences.hotkeys[action],
+                            isRecording: recordingAction == action,
+                            actionLabel: hotkeyLabel(action),
+                            onToggleRecording: { toggleHotkeyRecording(for: action) },
+                            onCancelRecording: { cancelHotkeyRecording(for: action) },
+                            onAssign: { combo in assignHotkey(combo, to: action) },
+                            onClear: { clearHotkey(action) },
+                            onValidationError: { message in
+                                hotkeyStatusIsError = true
+                                hotkeyStatusNotice = "\(hotkeyLabel(action)): \(message)"
+                            }
+                        )
+                    }
+                }
+
+                if let notice = hotkeyStatusNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: hotkeyStatusIsError ? "exclamationmark.circle.fill" : "info.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(hotkeyStatusIsError ? StudioTheme.crimson : StudioTheme.amber)
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            hotkeyStatusNotice = nil
+                            hotkeyStatusIsError = false
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
+                        .buttonStyle(.plain)
+                        .help("Dismiss notice")
                     }
+                }
+
+                HStack {
+                    Text("Click any shortcut to record. Press Delete to clear or Esc to cancel.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset Defaults") {
+                        resetDefaultHotkeys()
+                    }
+                    .disabled(store.preferences.hotkeys == AppPreferences.defaultHotkeys)
                 }
             } header: {
                 Text("Global Shortcuts")
@@ -527,6 +606,57 @@ public struct SettingsView: View {
                 Text(action.displayName).tag(action)
             }
         }
+    }
+
+    private func toggleHotkeyRecording(for action: HotkeyAction) {
+        if recordingAction == action {
+            recordingAction = nil
+        } else {
+            hotkeyStatusNotice = nil
+            hotkeyStatusIsError = false
+            recordingAction = action
+        }
+    }
+
+    private func cancelHotkeyRecording(for action: HotkeyAction) {
+        if recordingAction == action {
+            recordingAction = nil
+        }
+    }
+
+    private func stopHotkeyRecording() {
+        if recordingAction != nil {
+            recordingAction = nil
+        }
+    }
+
+    private func assignHotkey(_ combo: KeyCombo, to action: HotkeyAction) {
+        let outcome = HotkeyRouter.assign(combo, to: action, in: store.preferences.hotkeys)
+        store.preferences.hotkeys = outcome.updatedHotkeys
+        recordingAction = nil
+        if let displaced = outcome.displacedAction {
+            hotkeyStatusIsError = false
+            hotkeyStatusNotice = "Moved \(combo.displayLabel) from \(hotkeyLabel(displaced)) to \(hotkeyLabel(action))."
+        } else {
+            hotkeyStatusNotice = nil
+            hotkeyStatusIsError = false
+        }
+    }
+
+    private func clearHotkey(_ action: HotkeyAction) {
+        store.preferences.hotkeys = HotkeyRouter.clear(action, in: store.preferences.hotkeys)
+        if recordingAction == action {
+            recordingAction = nil
+        }
+        hotkeyStatusNotice = nil
+        hotkeyStatusIsError = false
+    }
+
+    private func resetDefaultHotkeys() {
+        store.preferences.hotkeys = AppPreferences.defaultHotkeys
+        recordingAction = nil
+        hotkeyStatusNotice = nil
+        hotkeyStatusIsError = false
     }
 
     private func hotkeyLabel(_ action: HotkeyAction) -> String {

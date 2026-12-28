@@ -329,6 +329,140 @@ struct HotkeyTemplateAndCLITests {
         #expect(rebinding.toRegister == [.captureRegion: newCombo])
     }
 
+    @Test("CarbonModifierFlags formats canonical Apple order and distinguishes non-shift modifiers")
+    func carbonModifierFlagsFormattingAndPresence() {
+        let all: CarbonModifierFlags = [.command, .shift, .option, .control]
+        #expect(all.canonicalSymbolString == "⌃⌥⇧⌘")
+        #expect(all.hasNonShiftModifier == true)
+
+        let commandShift: CarbonModifierFlags = [.command, .shift]
+        #expect(commandShift.canonicalSymbolString == "⇧⌘")
+        #expect(commandShift.hasNonShiftModifier == true)
+
+        let controlOption: CarbonModifierFlags = [.option, .control]
+        #expect(controlOption.canonicalSymbolString == "⌃⌥")
+        #expect(controlOption.hasNonShiftModifier == true)
+
+        let shiftOnly: CarbonModifierFlags = [.shift]
+        #expect(shiftOnly.canonicalSymbolString == "⇧")
+        #expect(shiftOnly.hasNonShiftModifier == false)
+
+        let empty: CarbonModifierFlags = []
+        #expect(empty.canonicalSymbolString == "")
+        #expect(empty.hasNonShiftModifier == false)
+    }
+
+    @Test("HotkeyCatalog validates combos, rejects reserved or unmodifiered keys, and maps menu equivalents")
+    func hotkeyCatalogValidationAndMenuEquivalents() {
+        let cmdShift = CarbonModifierFlags([.command, .shift]).rawValue
+        let ctrlOpt = CarbonModifierFlags([.control, .option]).rawValue
+        let cmdOnly = CarbonModifierFlags.command.rawValue
+        let shiftOnly = CarbonModifierFlags.shift.rawValue
+
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 18, carbonModifiers: cmdShift)
+                == .success(KeyCombo(keyCode: 18, modifiers: cmdShift, displayLabel: "⇧⌘1"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 31, carbonModifiers: ctrlOpt)
+                == .success(KeyCombo(keyCode: 31, modifiers: ctrlOpt, displayLabel: "⌃⌥O"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 96, carbonModifiers: 0)
+                == .success(KeyCombo(keyCode: 96, modifiers: 0, displayLabel: "F5"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 111, carbonModifiers: shiftOnly)
+                == .success(KeyCombo(keyCode: 111, modifiers: shiftOnly, displayLabel: "⇧F12"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 49, carbonModifiers: ctrlOpt)
+                == .success(KeyCombo(keyCode: 49, modifiers: ctrlOpt, displayLabel: "⌃⌥Space"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 126, carbonModifiers: cmdOnly)
+                == .success(KeyCombo(keyCode: 126, modifiers: cmdOnly, displayLabel: "⌘↑"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 18, carbonModifiers: cmdShift | 0x0040)
+                == .success(KeyCombo(keyCode: 18, modifiers: cmdShift, displayLabel: "⇧⌘1"))
+        )
+
+        #expect(HotkeyCatalog.makeKeyCombo(keyCode: 0, carbonModifiers: 0) == .failure(.missingRequiredModifier))
+        #expect(HotkeyCatalog.makeKeyCombo(keyCode: 0, carbonModifiers: shiftOnly) == .failure(.missingRequiredModifier))
+        #expect(HotkeyCatalog.makeKeyCombo(keyCode: 49, carbonModifiers: 0) == .failure(.missingRequiredModifier))
+
+        for reservedCode: UInt32 in [12, 13, 4, 48, 49] {
+            #expect(HotkeyCatalog.makeKeyCombo(keyCode: reservedCode, carbonModifiers: cmdOnly) == .failure(.reservedSystemShortcut))
+        }
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 13, carbonModifiers: cmdShift)
+                == .success(KeyCombo(keyCode: 13, modifiers: cmdShift, displayLabel: "⇧⌘W"))
+        )
+        #expect(
+            HotkeyCatalog.makeKeyCombo(keyCode: 4, carbonModifiers: cmdShift)
+                == .success(KeyCombo(keyCode: 4, modifiers: cmdShift, displayLabel: "⇧⌘H"))
+        )
+
+        #expect(HotkeyCatalog.makeKeyCombo(keyCode: 53, carbonModifiers: cmdOnly) == .failure(.unsupportedKeyCode(53)))
+        #expect(HotkeyCatalog.makeKeyCombo(keyCode: 999, carbonModifiers: cmdOnly) == .failure(.unsupportedKeyCode(999)))
+
+        #expect(HotkeyCatalog.isFunctionKey(122) == true)
+        #expect(HotkeyCatalog.isFunctionKey(90) == true)
+        #expect(HotkeyCatalog.isFunctionKey(18) == false)
+
+        #expect(HotkeyCatalog.keyLabel(for: 18) == "1")
+        #expect(HotkeyCatalog.keyLabel(for: 31) == "O")
+        #expect(HotkeyCatalog.keyLabel(for: 122) == "F1")
+        #expect(HotkeyCatalog.keyLabel(for: 49) == "Space")
+        #expect(HotkeyCatalog.keyLabel(for: 126) == "↑")
+        #expect(HotkeyCatalog.keyLabel(for: 999) == nil)
+
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 31) == "o")
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 18) == "1")
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 27) == "-")
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 49) == " ")
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 122) == nil)
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 126) == nil)
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 36) == nil)
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 48) == nil)
+        #expect(HotkeyCatalog.menuKeyEquivalent(for: 82) == nil)
+    }
+
+    @Test("HotkeyRouter.assign handles fresh bindings, duplicate displacement, same-action rebind, and clear")
+    func hotkeyRouterAssignAndClear() {
+        let initial = AppPreferences.defaultHotkeys
+        let freshCombo = KeyCombo(
+            keyCode: 96,
+            modifiers: 0,
+            displayLabel: "F5"
+        )
+
+        let freshOutcome = HotkeyRouter.assign(freshCombo, to: .superSnip, in: initial)
+        #expect(freshOutcome.displacedAction == nil)
+        #expect(freshOutcome.updatedHotkeys[.superSnip] == freshCombo)
+        #expect(freshOutcome.updatedHotkeys[.captureRegion] == initial[.captureRegion])
+
+        let collidingCombo = KeyCombo(
+            keyCode: 18,
+            modifiers: CarbonModifierFlags([.command, .shift]).rawValue,
+            displayLabel: "⇧⌘1"
+        )
+        let displacedOutcome = HotkeyRouter.assign(collidingCombo, to: .delayedCapture, in: freshOutcome.updatedHotkeys)
+        #expect(displacedOutcome.displacedAction == .captureRegion)
+        #expect(displacedOutcome.updatedHotkeys[.captureRegion] == nil)
+        #expect(displacedOutcome.updatedHotkeys[.delayedCapture] == collidingCombo)
+
+        let sameActionOutcome = HotkeyRouter.assign(collidingCombo, to: .delayedCapture, in: displacedOutcome.updatedHotkeys)
+        #expect(sameActionOutcome.displacedAction == nil)
+        #expect(sameActionOutcome.updatedHotkeys[.delayedCapture] == collidingCombo)
+
+        let cleared = HotkeyRouter.clear(.delayedCapture, in: sameActionOutcome.updatedHotkeys)
+        #expect(cleared[.delayedCapture] == nil)
+        #expect(cleared[.superSnip] == freshCombo)
+        #expect(HotkeyRouter.clear(.delayedCapture, in: cleared) == cleared)
+    }
+
     @Test("FilenameTemplateRenderer formats dates and dimensions while neutralizing path traversal")
     func filenameTemplateSanitization() {
         var components = DateComponents()

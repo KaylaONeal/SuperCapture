@@ -260,12 +260,12 @@ public struct AppPreferences: Codable, Hashable, Sendable {
     }
 
     public static let defaultHotkeys: [HotkeyAction: KeyCombo] = [
-        .captureRegion: KeyCombo(keyCode: 18, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧1"),
-        .captureActiveWindow: KeyCombo(keyCode: 19, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧2"),
-        .pinClipboard: KeyCombo(keyCode: 20, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧3"),
-        .ocrCapture: KeyCombo(keyCode: 31, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧O"),
-        .repeatLastCapture: KeyCombo(keyCode: 15, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧R"),
-        .openWhiteboard: KeyCombo(keyCode: 13, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧W"),
-        .openHistory: KeyCombo(keyCode: 4, modifiers: 0x0100 | 0x0200, displayLabel: "⌘⇧H")
+        .captureRegion: KeyCombo(keyCode: 18, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘1"),
+        .captureActiveWindow: KeyCombo(keyCode: 19, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘2"),
+        .pinClipboard: KeyCombo(keyCode: 20, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘3"),
+        .ocrCapture: KeyCombo(keyCode: 31, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘O"),
+        .repeatLastCapture: KeyCombo(keyCode: 15, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘R"),
+        .openWhiteboard: KeyCombo(keyCode: 13, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘W"),
+        .openHistory: KeyCombo(keyCode: 4, modifiers: 0x0100 | 0x0200, displayLabel: "⇧⌘H")
     ]
 }
