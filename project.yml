@@ -37,6 +37,8 @@ targets:
         excludes:
           - "*.plist"
           - "*.entitlements"
+      - path: Resources/AppIcon.icon
+        type: file
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -45,7 +47,7 @@ targets:
       properties:
         CFBundleDisplayName: SuperCapture
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         CFBundleIconFile: AppIcon
         CFBundleIconName: AppIcon
         ITSAppUsesNonExemptEncryption: false
@@ -53,6 +55,10 @@ targets:
         LSUIElement: true
         NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."
         NSScreenCaptureUsageDescription: "SuperCapture captures regions and windows you select to create editable annotations and floating reference panels."
+        NSLocalNetworkUsageDescription: "SuperCapture discovers nearby Macs on your local network for 4-digit PIN collaborative whiteboard editing."
+        NSBonjourServices:
+          - "_scboard._tcp"
+          - "_scboard._udp"
     entitlements:
       path: Apps/MAS/SuperCaptureMAS.entitlements
       properties:
@@ -60,6 +66,7 @@ targets:
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true
         com.apple.security.network.client: true
+        com.apple.security.network.server: true
     settings:
       base:
         PRODUCT_NAME: SuperCapture
@@ -77,6 +84,7 @@ targets:
       - sdk: Vision.framework
       - sdk: StoreKit.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: MultipeerConnectivity.framework
 
   SuperCaptureDirect:
     type: application
@@ -88,6 +96,8 @@ targets:
         excludes:
           - "*.plist"
           - "*.entitlements"
+      - path: Resources/AppIcon.icon
+        type: file
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -96,7 +106,7 @@ targets:
       properties:
         CFBundleDisplayName: SuperCapture Direct
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         CFBundleIconFile: AppIcon
         CFBundleIconName: AppIcon
         ITSAppUsesNonExemptEncryption: false
@@ -104,6 +114,10 @@ targets:
         LSUIElement: true
         NSHumanReadableCopyright: "Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved."
         NSScreenCaptureUsageDescription: "SuperCapture captures regions, windows, and UI elements you select to create editable annotations and floating reference panels."
+        NSLocalNetworkUsageDescription: "SuperCapture discovers nearby Macs on your local network for 4-digit PIN collaborative whiteboard editing."
+        NSBonjourServices:
+          - "_scboard._tcp"
+          - "_scboard._udp"
         NSAccessibilityUsageDescription: "SuperCapture Direct Edition inspects interface element hierarchies under your cursor for sub-control snapping."
         NSAppleEventsUsageDescription: "SuperCapture Direct Edition uses Apple Events to send captures to user-selected macOS applications."
     entitlements:
@@ -130,6 +144,7 @@ targets:
       - sdk: Vision.framework
       - sdk: ApplicationServices.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: MultipeerConnectivity.framework
     postBuildScripts:
       - name: Embed CLI Binary
         basedOnDependencyAnalysis: false

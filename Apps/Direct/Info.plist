@@ -23,7 +23,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationCategoryType</key>
@@ -34,8 +34,15 @@
 	<string>SuperCapture Direct Edition inspects interface element hierarchies under your cursor for sub-control snapping.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>SuperCapture Direct Edition uses Apple Events to send captures to user-selected macOS applications.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_scboard._tcp</string>
+		<string>_scboard._udp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 hunan bage intelligent technology Co., LTD. All rights reserved.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>SuperCapture discovers nearby Macs on your local network for 4-digit PIN collaborative whiteboard editing.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>SuperCapture captures regions, windows, and UI elements you select to create editable annotations and floating reference panels.</string>
 </dict>

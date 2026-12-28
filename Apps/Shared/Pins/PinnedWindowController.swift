@@ -1007,11 +1007,11 @@ private struct PinWindowContentView: View {
 
     private var hoverChrome: some View {
         VStack {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if model.isSolo {
-                    pillBadge("SOLO", tint: StudioTheme.amber)
+                    pillBadge("Solo", tint: StudioTheme.amber)
                 } else if isThumbnail {
-                    pillBadge("THUMB", tint: StudioTheme.cobalt)
+                    pillBadge("Thumb", tint: StudioTheme.cobalt)
                 } else if abs(model.pin.zoom - 1.0) >= 0.02 {
                     pillBadge("\(Int((model.pin.zoom * 100).rounded()))%", tint: StudioTheme.obsidianElevated)
                 }
@@ -1029,11 +1029,10 @@ private struct PinWindowContentView: View {
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 20, height: 20)
-                        .background(StudioTheme.obsidianSurface.opacity(0.84), in: Circle())
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                        .studioFloatingChrome(cornerRadius: 10, darkroomBacked: true, interactive: true)
                 }
                 .buttonStyle(.plain)
-                .help("Close Pin")
+                .help("Close Pin (⌘W)")
             }
             .padding(6)
 
@@ -1045,10 +1044,11 @@ private struct PinWindowContentView: View {
     private func pillBadge(_ text: String, tint: Color) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
+            .monospacedDigit()
+            .foregroundStyle(tint == StudioTheme.amber ? StudioTheme.obsidianSurface : .white)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(tint.opacity(0.88), in: Capsule())
+            .background(tint.opacity(0.92), in: Capsule())
     }
 
     @ViewBuilder
@@ -1360,9 +1360,11 @@ private struct TextCardPinView: View {
                                 .frame(width: 22, height: 20)
                         }
                         .buttonStyle(.plain)
+                        .help("Decrease Font Size")
 
                         Text("\(Int(fontSize.rounded()))pt")
                             .font(.system(size: 10.5, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
 
                         Button {
@@ -1373,6 +1375,7 @@ private struct TextCardPinView: View {
                                 .frame(width: 22, height: 20)
                         }
                         .buttonStyle(.plain)
+                        .help("Increase Font Size")
                     }
 
                     Spacer()

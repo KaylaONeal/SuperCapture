@@ -52,6 +52,20 @@ public enum TrayClickAction: String, Codable, Hashable, Sendable, CaseIterable {
     case openTransparentWhiteboard
     case openHistory
     case toggleSoloPins
+
+    public var displayName: String {
+        switch self {
+        case .openMenu: "Open Menu"
+        case .captureRegion: "Capture Region"
+        case .captureActiveWindow: "Capture Active Window"
+        case .repeatLastCapture: "Repeat Last Capture"
+        case .pinClipboard: "Pin Clipboard"
+        case .openWhiteboard: "Whiteboard Mode"
+        case .openTransparentWhiteboard: "Transparent Whiteboard"
+        case .openHistory: "Open Capture History"
+        case .toggleSoloPins: "Toggle Solo Pin"
+        }
+    }
 }
 
 public struct TrayMouseBindings: Codable, Hashable, Sendable {
@@ -93,6 +107,15 @@ public enum HotCornerPosition: String, Codable, Hashable, Sendable, CaseIterable
     case topRight
     case bottomLeft
     case bottomRight
+
+    public var displayName: String {
+        switch self {
+        case .topLeft: "Top Left"
+        case .topRight: "Top Right"
+        case .bottomLeft: "Bottom Left"
+        case .bottomRight: "Bottom Right"
+        }
+    }
 }
 
 public enum HotCornerAction: String, Codable, Hashable, Sendable, CaseIterable {
@@ -101,6 +124,16 @@ public enum HotCornerAction: String, Codable, Hashable, Sendable, CaseIterable {
     case captureActiveWindow
     case pinClipboard
     case openWhiteboard
+
+    public var displayName: String {
+        switch self {
+        case .none: "Off"
+        case .captureRegion: "Capture Region"
+        case .captureActiveWindow: "Capture Active Window"
+        case .pinClipboard: "Pin Clipboard"
+        case .openWhiteboard: "Whiteboard Mode"
+        }
+    }
 }
 
 public struct AutoSaveConfig: Codable, Hashable, Sendable {

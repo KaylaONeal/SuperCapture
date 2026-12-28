@@ -7,6 +7,7 @@ import SuperCaptureCore
 @MainActor
 public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     public let channel: DistributionChannel = .direct
+    public var isAccessibilityGranted: Bool { AXIsProcessTrusted() }
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -22,6 +23,12 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     }
 
     public init() {}
+
+    public func requestAccessibilityPrompt() {
+        let promptKey = "AXTrustedCheckOptionPrompt" as CFString
+        let options = [promptKey: kCFBooleanTrue as Any] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
 
     public func detectElementHierarchy(at screenPoint: DisplayPoint) -> [DetectedElementBounds] {
         guard AXIsProcessTrusted() else { return [] }
@@ -290,10 +297,9 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     public func stopCLIAutomationServer() {
         cliAcceptSource?.cancel()
         cliAcceptSource = nil
-        if cliServerSocket >= 0 {
-            close(cliServerSocket)
-            cliServerSocket = -1
-        }
+        guard cliServerSocket >= 0 else { return }
+        close(cliServerSocket)
+        cliServerSocket = -1
         unlink(Self.cliSocketPath)
     }
 }

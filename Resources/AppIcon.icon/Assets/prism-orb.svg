@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="prismSweep" x1="0.88" y1="0.06" x2="0.12" y2="0.94">
+      <stop offset="0%" stop-color="#FFC82C"/>
+      <stop offset="30%" stop-color="#FF5258"/>
+      <stop offset="62%" stop-color="#B44BFF"/>
+      <stop offset="100%" stop-color="#14CFFF"/>
+    </linearGradient>
+    <radialGradient id="prismWarmGlow" cx="72%" cy="22%" r="54%">
+      <stop offset="0%" stop-color="#FFE073" stop-opacity="0.75"/>
+      <stop offset="58%" stop-color="#FF6552" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF6552" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="650" cy="650" r="198" fill="url(#prismSweep)"/>
+  <circle cx="650" cy="650" r="198" fill="url(#prismWarmGlow)"/>
+</svg>

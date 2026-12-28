@@ -11,6 +11,9 @@ public struct MagnifierLoupeView: View {
     public let unit: SizeUnit
     public let selectionSizeLabel: String?
 
+    private let loupeWidth: CGFloat = 148
+    private let loupeViewportHeight: CGFloat = 112
+
     public init(
         sourceImage: CGImage?,
         cursorPixel: PixelPoint,
@@ -32,86 +35,103 @@ public struct MagnifierLoupeView: View {
             EmptyView()
         } else {
             VStack(spacing: 0) {
-                ZStack {
-                    if let cropped = croppedLoupeImage() {
-                        Image(decorative: cropped, scale: 1.0)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        StudioTheme.obsidianSurface
-                    }
+                viewportSection
+                    .frame(width: loupeWidth, height: loupeViewportHeight)
 
-                    if config.showCrosshair {
-                        CrosshairOverlay()
-                    }
-                }
-                .frame(width: 132, height: 108)
-                .clipShape(loupeClipShape)
-                .overlay(
-                    loupeOverlayStroke
-                )
+                Rectangle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(height: 0.5)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 3.5) {
                     HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 3)
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                             .fill(StudioTheme.color(from: sampledColor))
                             .frame(width: 12, height: 12)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .stroke(Color.white.opacity(0.35), lineWidth: 0.75)
+                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.38), lineWidth: 0.75)
                             )
                         Text(formattedColorText)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.white)
                             .monospacedDigit()
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 2)
+                        Text("\(config.zoomFactor)×")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white.opacity(0.55))
                     }
+
                     if config.showCoordinates {
-                        HStack(spacing: 8) {
-                            Text("(\(cursorPixel.x), \(cursorPixel.y))")
+                        HStack(spacing: 6) {
+                            Text("X \(cursorPixel.x)  Y \(cursorPixel.y)")
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.76))
+                                .foregroundStyle(.white.opacity(0.74))
                                 .monospacedDigit()
-                            if let selectionSizeLabel {
-                                Text(selectionSizeLabel)
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(StudioTheme.amber)
-                                    .monospacedDigit()
-                            }
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    if let selectionSizeLabel {
+                        HStack(spacing: 4) {
+                            Image(systemName: "viewfinder")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(StudioTheme.amber)
+                            Text(selectionSizeLabel)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(StudioTheme.amber)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .frame(width: 132, alignment: .leading)
-                .background(StudioTheme.obsidianSurface.opacity(0.95))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(width: loupeWidth, alignment: .leading)
+                .background(StudioTheme.obsidianSurface.opacity(0.92))
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: StudioTheme.cardCornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                RoundedRectangle(cornerRadius: StudioTheme.cardCornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
             )
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
         }
     }
 
     @ViewBuilder
-    private var loupeOverlayStroke: some View {
-        switch config.shape {
-        case .circle:
-            Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
-        case .roundedSquare:
-            Rectangle().strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-        }
-    }
+    private var viewportSection: some View {
+        let content = ZStack {
+            if let cropped = croppedLoupeImage() {
+                Image(decorative: cropped, scale: 1.0)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                StudioTheme.obsidianSurface
+            }
 
-    private var loupeClipShape: AnyShape {
+            if config.showCrosshair {
+                CrosshairOverlay()
+            }
+        }
+
         switch config.shape {
         case .circle:
-            AnyShape(Circle())
+            ZStack {
+                StudioTheme.obsidianSurface
+                content
+                    .frame(width: 96, height: 96)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+            }
         case .roundedSquare:
-            AnyShape(Rectangle())
+            content
+                .clipped()
         }
     }
 
@@ -128,7 +148,7 @@ public struct MagnifierLoupeView: View {
 
     private func croppedLoupeImage() -> CGImage? {
         guard let sourceImage else { return nil }
-        let span = max(9, 132 / max(1, config.zoomFactor))
+        let span = max(9, Int(loupeWidth) / max(1, config.zoomFactor))
         let half = span / 2
         let rect = CGRect(
             x: max(0, min(sourceImage.width - span, cursorPixel.x - half)),
@@ -152,7 +172,7 @@ private struct CrosshairOverlay: View {
                     p.move(to: CGPoint(x: 0, y: midY))
                     p.addLine(to: CGPoint(x: geo.size.width, y: midY))
                 }
-                .stroke(StudioTheme.amber.opacity(0.75), lineWidth: 1)
+                .stroke(StudioTheme.amber.opacity(0.68), lineWidth: 0.75)
 
                 Rectangle()
                     .stroke(StudioTheme.amber, lineWidth: 1.5)

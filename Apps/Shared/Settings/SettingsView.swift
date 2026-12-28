@@ -13,8 +13,43 @@ public struct SettingsView: View {
     public let onOpenPaywall: () -> Void
     public let onPurgeHistory: () -> Void
 
+    @State private var selectedSection: SettingsSection? = .general
     @State private var newIgnoredBundleID = ""
     @State private var newPrivacyBundleID = ""
+    @State private var showPurgeConfirm = false
+
+    private enum SettingsSection: String, CaseIterable, Identifiable {
+        case general = "General"
+        case capture = "Capture & Loupe"
+        case hotkeys = "Hotkeys"
+        case output = "Output & Privacy"
+        case palette = "Palette"
+        case edition = "Edition & Pro"
+
+        var id: String { rawValue }
+
+        var symbol: String {
+            switch self {
+            case .general: "slider.horizontal.3"
+            case .capture: "viewfinder"
+            case .hotkeys: "keyboard"
+            case .output: "externaldrive"
+            case .palette: "paintpalette"
+            case .edition: "sparkles"
+            }
+        }
+
+        var iconTint: Color {
+            switch self {
+            case .general: Color(nsColor: .systemGray)
+            case .capture: StudioTheme.cobalt
+            case .hotkeys: Color.indigo
+            case .output: StudioTheme.emerald
+            case .palette: StudioTheme.amber
+            case .edition: StudioTheme.cobalt
+            }
+        }
+    }
 
     public init(
         store: PreferencesStore,
@@ -39,47 +74,92 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label("General", systemImage: "slider.horizontal.3") }
-            captureTab
-                .tabItem { Label("Capture & Loupe", systemImage: "viewfinder") }
-            hotkeysTab
-                .tabItem { Label("Hotkeys", systemImage: "keyboard") }
-            outputTab
-                .tabItem { Label("Output & Privacy", systemImage: "externaldrive") }
-            paletteTab
-                .tabItem { Label("Palette", systemImage: "paintpalette") }
-            editionTab
-                .tabItem { Label("Edition & Pro", systemImage: "sparkles") }
+        NavigationSplitView {
+            List(SettingsSection.allCases, selection: $selectedSection) { section in
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(section.iconTint.gradient)
+                            .frame(width: 22, height: 22)
+                        Image(systemName: section.symbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    Text(section.rawValue)
+                        .font(.system(size: 13))
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 2)
+                .tag(section)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 190, max: 215)
+        } detail: {
+            detailContent(for: selectedSection ?? .general)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle((selectedSection ?? .general).rawValue)
         }
-        .padding(16)
-        .frame(width: 600, height: 470)
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 620, minHeight: 440)
+        .confirmationDialog(
+            "Purge All Local History?",
+            isPresented: $showPurgeConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Purge History", role: .destructive, action: onPurgeHistory)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All stored capture images and annotation sidecars will be permanently removed from disk.")
+        }
+    }
+
+    @ViewBuilder
+    private func detailContent(for section: SettingsSection) -> some View {
+        switch section {
+        case .general: generalTab
+        case .capture: captureTab
+        case .hotkeys: hotkeysTab
+        case .output: outputTab
+        case .palette: paletteTab
+        case .edition: editionTab
+        }
     }
 
     private var generalTab: some View {
         Form {
-            Picker("Appearance", selection: $store.preferences.appearance) {
-                Text("Follow System").tag(AppearanceMode.system)
-                Text("Light").tag(AppearanceMode.light)
-                Text("Dark").tag(AppearanceMode.dark)
-            }
-            .onChange(of: store.preferences.appearance) { _, newValue in
-                StudioTheme.applyAppearance(newValue)
+            Section {
+                Picker("Theme", selection: $store.preferences.appearance) {
+                    Text("Follow System").tag(AppearanceMode.system)
+                    Text("Light").tag(AppearanceMode.light)
+                    Text("Dark").tag(AppearanceMode.dark)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: store.preferences.appearance) { _, newValue in
+                    StudioTheme.applyAppearance(newValue)
+                }
+            } header: {
+                Text("Appearance")
+            } footer: {
+                Text("Utility windows adapt to system appearance. The Annotation Studio keeps a neutral darkroom canvas for accurate Display P3 color review.")
             }
 
-            Section("Menu Bar Icon Mouse Actions") {
+            Section("Menu Bar Mouse Actions") {
                 trayActionPicker("Left Click", selection: $store.preferences.trayMouseBindings.leftClick)
                 trayActionPicker("Right Click", selection: $store.preferences.trayMouseBindings.rightClick)
                 trayActionPicker("Middle Click", selection: $store.preferences.trayMouseBindings.middleClick)
                 trayActionPicker("Option + Click", selection: $store.preferences.trayMouseBindings.optionLeftClick)
             }
 
-            Section("Permissions") {
-                HStack {
-                    Text("Review Screen Recording and edition permissions")
-                    Spacer()
-                    Button("Open Permissions Guide", action: onOpenPermissions)
+            Section("System Access") {
+                LabeledContent {
+                    Button("Open Guide…", action: onOpenPermissions)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Permissions & Privacy")
+                        Text("Verify Screen Recording and edition-specific access")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -88,40 +168,66 @@ public struct SettingsView: View {
 
     private var captureTab: some View {
         Form {
-            Picker("Default Region Size Unit", selection: $store.preferences.preferredUnit) {
-                Text("Physical Pixels (px)").tag(SizeUnit.pixels)
-                Text("Logical Points (dip)").tag(SizeUnit.points)
-            }
+            Section("Capture Defaults") {
+                Picker("Dimension Unit", selection: $store.preferences.preferredUnit) {
+                    Text("Physical Pixels (px)").tag(SizeUnit.pixels)
+                    Text("Logical Points (dip)").tag(SizeUnit.points)
+                }
 
-            Stepper("Delayed Capture: \(store.preferences.delaySeconds)s", value: $store.preferences.delaySeconds, in: 1...30)
-            Toggle("Include cursor by default", isOn: $store.preferences.autoSave.defaultIncludeCursor)
-            Toggle("Include window shadow by default", isOn: $store.preferences.autoSave.defaultIncludeShadow)
-            HStack {
-                Text("Default Corner Radius")
-                Slider(value: $store.preferences.autoSave.defaultCornerRadius, in: 0...28, step: 2)
-                Text("\(Int(store.preferences.autoSave.defaultCornerRadius)) pt")
-                    .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                Stepper(value: $store.preferences.delaySeconds, in: 1...30) {
+                    HStack {
+                        Text("Delayed Capture")
+                        Spacer()
+                        Text("\(store.preferences.delaySeconds) s")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle("Include cursor in capture", isOn: $store.preferences.autoSave.defaultIncludeCursor)
+                Toggle("Include macOS window shadow", isOn: $store.preferences.autoSave.defaultIncludeShadow)
+
+                HStack(spacing: 12) {
+                    Text("Export Corner Radius")
+                    Slider(value: $store.preferences.autoSave.defaultCornerRadius, in: 0...28, step: 2)
+                    Text("\(Int(store.preferences.autoSave.defaultCornerRadius)) pt")
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, alignment: .trailing)
+                }
             }
 
             Section("Magnifier Loupe") {
                 Toggle("Hide magnifier during capture", isOn: $store.preferences.magnifier.isHidden)
+
                 Picker("Loupe Shape", selection: $store.preferences.magnifier.shape) {
                     Text("Rounded Square").tag(MagnifierShape.roundedSquare)
                     Text("Circle").tag(MagnifierShape.circle)
                 }
-                Picker("Zoom", selection: $store.preferences.magnifier.zoomFactor) {
+                .disabled(store.preferences.magnifier.isHidden)
+
+                Picker("Magnification", selection: $store.preferences.magnifier.zoomFactor) {
                     Text("4×").tag(4)
                     Text("8×").tag(8)
                     Text("12×").tag(12)
                 }
+                .pickerStyle(.segmented)
+                .disabled(store.preferences.magnifier.isHidden)
+
                 Picker("Color Readout", selection: $store.preferences.magnifier.colorFormat) {
                     Text("HEX").tag(ColorReadoutFormat.hex)
                     Text("RGB").tag(ColorReadoutFormat.rgb)
                     Text("HSL").tag(ColorReadoutFormat.hsl)
                 }
-                Toggle("Show crosshair", isOn: $store.preferences.magnifier.showCrosshair)
+                .pickerStyle(.segmented)
+                .disabled(store.preferences.magnifier.isHidden)
+
+                Toggle("Show pixel crosshair", isOn: $store.preferences.magnifier.showCrosshair)
+                    .disabled(store.preferences.magnifier.isHidden)
                 Toggle("Show pixel coordinates", isOn: $store.preferences.magnifier.showCoordinates)
+                    .disabled(store.preferences.magnifier.isHidden)
             }
         }
         .formStyle(.grouped)
@@ -129,54 +235,68 @@ public struct SettingsView: View {
 
     private var hotkeysTab: some View {
         Form {
-            Section("Global Shortcuts (Sandbox-Safe Carbon Registration)") {
+            Section {
                 ForEach(HotkeyAction.allCases, id: \.self) { action in
                     HStack {
                         Text(hotkeyLabel(action))
                         Spacer()
-                        Text(store.preferences.hotkeys[action]?.displayLabel ?? "Unassigned")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                        if let binding = store.preferences.hotkeys[action] {
+                            KeycapBadge(binding.displayLabel)
+                        } else {
+                            Text("Unassigned")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+            } header: {
+                Text("Global Shortcuts")
+            } footer: {
+                Text("Registered via sandbox-safe Carbon global hotkeys. Works across apps without Accessibility access.")
             }
 
-            Section("Ignore Global Hotkeys In Applications") {
-                HStack {
+            Section {
+                HStack(spacing: 8) {
                     TextField("Bundle ID (e.g. com.apple.Terminal)", text: $newIgnoredBundleID)
-                    Button("Add") {
-                        let cleaned = newIgnoredBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleaned.isEmpty else { return }
-                        store.preferences.ignoredHotkeyBundleIDs.insert(cleaned)
-                        newIgnoredBundleID = ""
-                    }
+                        .onSubmit { addIgnoredBundleID() }
+                    Button("Add", action: addIgnoredBundleID)
+                        .disabled(newIgnoredBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                ForEach(Array(store.preferences.ignoredHotkeyBundleIDs).sorted(), id: \.self) { bundleID in
-                    HStack {
-                        Text(bundleID)
-                            .font(.system(size: 12, design: .monospaced))
-                        Spacer()
-                        Button(role: .destructive) {
-                            store.preferences.ignoredHotkeyBundleIDs.remove(bundleID)
-                        } label: {
-                            Image(systemName: "trash")
+
+                if store.preferences.ignoredHotkeyBundleIDs.isEmpty {
+                    Text("No ignored applications. Global shortcuts stay active everywhere.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(store.preferences.ignoredHotkeyBundleIDs).sorted(), id: \.self) { bundleID in
+                        HStack {
+                            Text(bundleID)
+                                .font(.system(size: 12, design: .monospaced))
+                            Spacer()
+                            Button(role: .destructive) {
+                                store.preferences.ignoredHotkeyBundleIDs.remove(bundleID)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(bundleID)")
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+            } header: {
+                Text("Ignore Global Hotkeys In Applications")
             }
 
             if DistributionPolicy.isSupported(.eventTapHotCorners, in: channel) {
-                Section("Hot Corners (Direct Full Edition)") {
+                Section("Hot Corners (Direct Edition)") {
                     ForEach(HotCornerPosition.allCases, id: \.self) { corner in
-                        Picker(corner.rawValue, selection: Binding(
+                        Picker(corner.displayName, selection: Binding(
                             get: { store.preferences.hotCorners[corner] ?? HotCornerAction.none },
                             set: { store.preferences.hotCorners[corner] = $0 }
                         )) {
                             ForEach(HotCornerAction.allCases, id: \.self) { action in
-                                Text(action.rawValue).tag(action)
+                                Text(action.displayName).tag(action)
                             }
                         }
                     }
@@ -188,19 +308,26 @@ public struct SettingsView: View {
 
     private var outputTab: some View {
         Form {
-            Section("Auto Save & Quick Save") {
+            Section("Auto Save & Export") {
                 Toggle("Automatically save every capture", isOn: $store.preferences.autoSave.autoSaveEnabled)
-                Toggle("Quick save when copying to clipboard", isOn: $store.preferences.quickSaveOnCopy)
-                HStack {
-                    Text("Folder")
-                    Spacer()
-                    Text(store.preferences.autoSave.fallbackDirectoryPath ?? "Not selected")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Button("Choose…", action: onSelectAutoSaveFolder)
+                Toggle("Also quick-save when copying to clipboard", isOn: $store.preferences.quickSaveOnCopy)
+
+                LabeledContent("Destination Folder") {
+                    HStack(spacing: 8) {
+                        Text(displayFolderPath)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 210, alignment: .trailing)
+                            .help(store.preferences.autoSave.fallbackDirectoryPath ?? "No auto-save folder selected")
+                        Button("Choose…", action: onSelectAutoSaveFolder)
+                    }
                 }
+
                 TextField("Filename Template", text: $store.preferences.autoSave.filenameTemplate)
+                    .font(.system(size: 12, design: .monospaced))
+
                 Picker("Export Format", selection: $store.preferences.autoSave.format) {
                     Text("PNG (Lossless, ICC Preserved)").tag(ExportImageFormat.png)
                     Text("JPEG").tag(ExportImageFormat.jpeg)
@@ -209,24 +336,62 @@ public struct SettingsView: View {
             }
 
             Section("Capture History & Privacy") {
-                Stepper("Keep history for \(store.preferences.autoSave.historyRetentionDays) days", value: $store.preferences.autoSave.historyRetentionDays, in: 1...365)
-                Stepper("Maximum entries: \(store.preferences.autoSave.historyMaxEntries)", value: $store.preferences.autoSave.historyMaxEntries, in: 10...1000, step: 10)
-
-                HStack {
-                    TextField("Exclude app bundle ID from history", text: $newPrivacyBundleID)
-                    Button("Add") {
-                        let cleaned = newPrivacyBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleaned.isEmpty else { return }
-                        store.preferences.autoSave.privacyExcludedBundleIDs.insert(cleaned)
-                        newPrivacyBundleID = ""
+                Stepper(value: $store.preferences.autoSave.historyRetentionDays, in: 1...365) {
+                    HStack {
+                        Text("Retention Period")
+                        Spacer()
+                        Text("\(store.preferences.autoSave.historyRetentionDays) days")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                 }
+
+                Stepper(value: $store.preferences.autoSave.historyMaxEntries, in: 10...1000, step: 10) {
+                    HStack {
+                        Text("Maximum Entries")
+                        Spacer()
+                        Text("\(store.preferences.autoSave.historyMaxEntries)")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Exclude app bundle ID from history", text: $newPrivacyBundleID)
+                        .onSubmit { addPrivacyBundleID() }
+                    Button("Add", action: addPrivacyBundleID)
+                        .disabled(newPrivacyBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if !store.preferences.autoSave.privacyExcludedBundleIDs.isEmpty {
+                    ForEach(Array(store.preferences.autoSave.privacyExcludedBundleIDs).sorted(), id: \.self) { bundleID in
+                        HStack {
+                            Text(bundleID)
+                                .font(.system(size: 12, design: .monospaced))
+                            Spacer()
+                            Button(role: .destructive) {
+                                store.preferences.autoSave.privacyExcludedBundleIDs.remove(bundleID)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(bundleID)")
+                        }
+                    }
+                }
+
                 HStack {
                     Text("Excluded apps: \(store.preferences.autoSave.privacyExcludedBundleIDs.count)")
-                        .font(.system(size: 11))
+                        .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Purge Local History Now", role: .destructive, action: onPurgeHistory)
+                    Button("Purge Local History…", role: .destructive) {
+                        showPurgeConfirm = true
+                    }
                 }
             }
         }
@@ -235,24 +400,33 @@ public struct SettingsView: View {
 
     private var paletteTab: some View {
         Form {
-            Section("Customizable & Sharable Palette") {
-                Text("Drag swatches to reorder. Scroll over any swatch to adjust its opacity.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                DraggableColorSwatchStrip(
-                    palette: $store.preferences.palette,
-                    activeTool: .rectangle,
-                    onSelectColor: { _ in }
-                )
-                .padding(.vertical, 6)
-                HStack {
-                    Button("Export Palette JSON…", action: onExportPalette)
-                    Button("Import Palette JSON…", action: onImportPalette)
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    DraggableColorSwatchStrip(
+                        palette: $store.preferences.palette,
+                        activeTool: .rectangle,
+                        onDarkSurface: false,
+                        onSelectColor: { _ in }
+                    )
+                    .padding(.vertical, 4)
+
+                    Text("Drag swatches to reorder. Scroll vertically over any swatch to fine-tune its opacity.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    Button("Export JSON…", action: onExportPalette)
+                    Button("Import JSON…", action: onImportPalette)
                     Spacer()
-                    Button("Reset Palette") {
+                    Button("Reset Defaults") {
                         store.preferences.palette = ColorPalette()
                     }
                 }
+            } header: {
+                Text("Studio Annotation Palette")
+            } footer: {
+                Text("Colors are stored in Display P3 and shared across all annotation tools.")
             }
         }
         .formStyle(.grouped)
@@ -260,38 +434,97 @@ public struct SettingsView: View {
 
     private var editionTab: some View {
         Form {
-            Section("Distribution Channel") {
-                LabeledContent("Build", value: channel.displayName)
-                LabeledContent("App Sandbox", value: channel == .macAppStore ? "Enabled (MAS)" : "Disabled (Direct Full)")
-                LabeledContent("Hierarchy UI Element Detection", value: DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel) ? "Available" : "Direct Edition Only")
-                LabeledContent("Global Hot Corners", value: DistributionPolicy.isSupported(.eventTapHotCorners, in: channel) ? "Available" : "Direct Edition Only")
-                LabeledContent("CLI Automation (`supercapture`)", value: DistributionPolicy.isSupported(.cliAutomation, in: channel) ? "Embedded" : "Direct Edition Only")
+            Section("SuperCapture Pro") {
+                HStack(spacing: 12) {
+                    Image(nsImage: StudioTheme.appIconImage())
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entitlementSummary)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(channel.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("Manage Plan…", action: onOpenPaywall)
+                        .buttonStyle(.borderedProminent)
+                        .tint(StudioTheme.cobalt)
+                }
+                .padding(.vertical, 2)
             }
 
-            Section("SuperCapture Pro") {
-                HStack {
-                    Text(entitlementSummary)
-                    Spacer()
-                    Button("Manage Plan…", action: onOpenPaywall)
-                }
+            Section("Edition Capabilities") {
+                capabilityRow("App Sandbox", value: channel == .macAppStore ? "Enabled (MAS)" : "Disabled (Direct)", available: true)
+                capabilityRow(
+                    "Sub-Control UI Element Snapping",
+                    value: DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel) ? "Available" : "Direct Only",
+                    available: DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel)
+                )
+                capabilityRow(
+                    "Global Hot Corners",
+                    value: DistributionPolicy.isSupported(.eventTapHotCorners, in: channel) ? "Available" : "Direct Only",
+                    available: DistributionPolicy.isSupported(.eventTapHotCorners, in: channel)
+                )
+                capabilityRow(
+                    "Embedded CLI (supercapture)",
+                    value: DistributionPolicy.isSupported(.cliAutomation, in: channel) ? "Embedded" : "Direct Only",
+                    available: DistributionPolicy.isSupported(.cliAutomation, in: channel)
+                )
             }
         }
         .formStyle(.grouped)
     }
 
+    private func capabilityRow(_ title: String, value: String, available: Bool) -> some View {
+        LabeledContent(title) {
+            StudioStatusPill(
+                value,
+                icon: available ? "checkmark" : "lock",
+                tint: available ? StudioTheme.emerald : .secondary
+            )
+        }
+    }
+
+    private var displayFolderPath: String {
+        guard let raw = store.preferences.autoSave.fallbackDirectoryPath, !raw.isEmpty else {
+            return "Not selected"
+        }
+        return (raw as NSString).abbreviatingWithTildeInPath
+    }
+
     private var entitlementSummary: String {
         switch entitlementState {
-        case let .trialActive(days, _): "14-Day Trial (\(days) days remaining)"
-        case .trialExpired: "Trial Expired (Core Free Active)"
+        case let .trialActive(days, _): "14-Day Trial (\(days)d remaining)"
+        case .trialExpired: "Core Free Active (Trial Ended)"
         case .proYearly: "Pro Yearly ($3.99/yr)"
         case .proLifetime: "Pro Lifetime ($9.99)"
         }
     }
 
+    private func addIgnoredBundleID() {
+        let cleaned = newIgnoredBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        store.preferences.ignoredHotkeyBundleIDs.insert(cleaned)
+        newIgnoredBundleID = ""
+    }
+
+    private func addPrivacyBundleID() {
+        let cleaned = newPrivacyBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        store.preferences.autoSave.privacyExcludedBundleIDs.insert(cleaned)
+        newPrivacyBundleID = ""
+    }
+
     private func trayActionPicker(_ label: String, selection: Binding<TrayClickAction>) -> some View {
         Picker(label, selection: selection) {
             ForEach(TrayClickAction.allCases, id: \.self) { action in
-                Text(action.rawValue).tag(action)
+                Text(action.displayName).tag(action)
             }
         }
     }

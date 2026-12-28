@@ -48,8 +48,12 @@ test ! -e "$DIRECT_APP/Contents/Resources/SuperCapture.storekit"
 /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$MAS_APP/Contents/Info.plist" | grep -q "true"
 /usr/libexec/PlistBuddy -c "Print :LSApplicationCategoryType" "$MAS_APP/Contents/Info.plist" | grep -q "public.app-category.productivity"
 /usr/libexec/PlistBuddy -c "Print :NSScreenCaptureUsageDescription" "$MAS_APP/Contents/Info.plist" | grep -q "SuperCapture"
+/usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$MAS_APP/Contents/Info.plist" | grep -q "SuperCapture"
+/usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" "$MAS_APP/Contents/Info.plist" | grep -Fx "_scboard._tcp"
 
 /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$DIRECT_APP/Contents/Info.plist" | grep -q "true"
+/usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$DIRECT_APP/Contents/Info.plist" | grep -q "SuperCapture"
+/usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" "$DIRECT_APP/Contents/Info.plist" | grep -Fx "_scboard._tcp"
 /usr/libexec/PlistBuddy -c "Print :NSAccessibilityUsageDescription" "$DIRECT_APP/Contents/Info.plist" | grep -q "SuperCapture"
 /usr/libexec/PlistBuddy -c "Print :NSAppleEventsUsageDescription" "$DIRECT_APP/Contents/Info.plist" | grep -q "SuperCapture"
 
@@ -58,6 +62,7 @@ grep -q "<key>com.apple.security.app-sandbox</key><true/>" build/mas-entitlement
 grep -q "<key>com.apple.security.files.user-selected.read-write</key><true/>" build/mas-entitlements.xml
 grep -q "<key>com.apple.security.files.bookmarks.app-scope</key><true/>" build/mas-entitlements.xml
 grep -q "<key>com.apple.security.network.client</key><true/>" build/mas-entitlements.xml
+grep -q "<key>com.apple.security.network.server</key><true/>" build/mas-entitlements.xml
 
 codesign -d --entitlements - --xml "$DIRECT_APP" 2>&1 | tee build/direct-entitlements.xml
 if grep -q "<key>com.apple.security.app-sandbox</key><true/>" build/direct-entitlements.xml; then

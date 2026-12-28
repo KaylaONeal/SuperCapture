@@ -257,6 +257,47 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
         return commit(next)
     }
 
+    @discardableResult
+    public mutating func applyRemoteDocument(_ remote: AnnotationDocument) -> Bool {
+        let current = document
+        guard remote != current else { return false }
+
+        let currentByID = Dictionary(uniqueKeysWithValues: current.nodes.map { ($0.id, $0) })
+        let remoteByID = Dictionary(uniqueKeysWithValues: remote.nodes.map { ($0.id, $0) })
+
+        let addedOrUpdated: [AnnotationNode] = remote.nodes.filter { node in
+            currentByID[node.id] != node
+        }
+        let removedIDs = Set(currentByID.keys).subtracting(remoteByID.keys)
+        let presentationChanged = remote.presentation != current.presentation
+
+        for index in history.indices {
+            if index == currentStep {
+                history[index] = remote
+                continue
+            }
+            var snapshot = history[index]
+            if !removedIDs.isEmpty {
+                snapshot.nodes.removeAll { removedIDs.contains($0.id) }
+            }
+            for remoteNode in addedOrUpdated {
+                if let existingIndex = snapshot.nodes.firstIndex(where: { $0.id == remoteNode.id }) {
+                    snapshot.nodes[existingIndex] = remoteNode
+                } else {
+                    snapshot.nodes.append(remoteNode)
+                }
+            }
+            if presentationChanged {
+                snapshot.presentation = remote.presentation
+            }
+            snapshot.logicalSize = remote.logicalSize
+            snapshot.scaleFactor = remote.scaleFactor
+            snapshot.colorGamut = remote.colorGamut
+            history[index] = snapshot
+        }
+        return true
+    }
+
     public func hitTest(point: DisplayPoint, tolerance: Double = 6.0) -> UUID? {
         let effectiveTolerance = max(0, tolerance)
         for node in document.orderedNodes.reversed() {

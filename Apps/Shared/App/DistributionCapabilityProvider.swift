@@ -34,7 +34,9 @@ public struct IncomingCLICommand: Codable, Sendable {
 @MainActor
 public protocol DistributionCapabilityProvider: AnyObject {
     var channel: DistributionChannel { get }
+    var isAccessibilityGranted: Bool { get }
 
+    func requestAccessibilityPrompt()
     func detectElementHierarchy(at screenPoint: DisplayPoint) -> [DetectedElementBounds]
     func startHotCornerMonitoring(
         bindings: [HotCornerPosition: HotCornerAction],

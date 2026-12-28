@@ -20,6 +20,7 @@ public final class AppCoordinator: ObservableObject {
     public let historyStore: CaptureHistoryStore
     public let entitlementService: StoreKit2EntitlementService
     public let overlayController: CaptureOverlayController
+    public let whiteboardCollaboration: WhiteboardCollaborationSession
 
     @Published public private(set) var pinWorkspace: PinWorkspaceState
     @Published public private(set) var entitlementState: EntitlementState
@@ -34,6 +35,8 @@ public final class AppCoordinator: ObservableObject {
     private var groupManagerWindow: NSWindow?
     private var paywallWindow: NSWindow?
     private var permissionsWindow: NSWindow?
+    private var joinWhiteboardWindow: NSWindow?
+    private var utilityWindowDelegates: [ObjectIdentifier: UtilityWindowCloseDelegate] = [:]
     private var delayTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -68,6 +71,7 @@ public final class AppCoordinator: ObservableObject {
 
         self.entitlementService = StoreKit2EntitlementService(fallbackInstallDate: installDate)
         self.overlayController = CaptureOverlayController(renderer: renderer)
+        self.whiteboardCollaboration = WhiteboardCollaborationSession()
         self.pinWorkspace = PinWorkspaceState()
 
         let directValid = Self.isValidDirectLicenseKey(UserDefaults.standard.string(forKey: directLicenseDefaultsKey) ?? "")
@@ -82,6 +86,11 @@ public final class AppCoordinator: ObservableObject {
             sendToAppBundleIDs: preferencesStore.preferences.sendToAppBundleIDs,
             callbacks: makePinCallbacks()
         )
+        self.whiteboardCollaboration.onJoinedInitialDocument = { [weak self] remoteDoc, _ in
+            guard let self else { return }
+            self.joinWhiteboardWindow?.close()
+            self.openAnnotationStudio(baseImage: nil, document: remoteDoc, preserveActiveCollaboration: true)
+        }
     }
 
     public func start() {
@@ -105,6 +114,7 @@ public final class AppCoordinator: ObservableObject {
         capabilityProvider.stopHotCornerMonitoring()
         capabilityProvider.stopCLIAutomationServer()
         entitlementService.stopListening()
+        whiteboardCollaboration.stopSession()
         overlayController.closeOverlay()
         overlayController.closeAnnotationStudio()
         pinnedWindowController.closeAll()
@@ -162,39 +172,51 @@ public final class AppCoordinator: ObservableObject {
 
     private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = true
 
-        func addItem(_ title: String, key: String = "", action: Selector) {
+        func addHeader(_ title: String) {
+            menu.addItem(.sectionHeader(title: title))
+        }
+
+        func addItem(_ title: String, symbol: String, key: String = "", action: Selector) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
+            if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+                img.isTemplate = true
+                item.image = img
+            }
             menu.addItem(item)
         }
 
-        addItem("Region Capture", key: "1", action: #selector(menuCaptureRegion))
-        addItem("Active Window Capture", key: "2", action: #selector(menuCaptureActiveWindow))
-        addItem("Super-Snip", action: #selector(menuSuperSnip))
-        addItem("Delayed Capture (\(preferencesStore.preferences.delaySeconds)s)", action: #selector(menuDelayedCapture))
-        addItem("Repeat Last Capture", key: "r", action: #selector(menuRepeatLastCapture))
+        addHeader("Capture")
+        addItem("Region Capture", symbol: "viewfinder", key: "1", action: #selector(menuCaptureRegion))
+        addItem("Active Window Capture", symbol: "macwindow", key: "2", action: #selector(menuCaptureActiveWindow))
+        addItem("Super-Snip", symbol: "scope", action: #selector(menuSuperSnip))
+        addItem("Delayed Capture (\(preferencesStore.preferences.delaySeconds)s)", symbol: "timer", action: #selector(menuDelayedCapture))
+        addItem("Repeat Last Capture", symbol: "arrow.clockwise", key: "r", action: #selector(menuRepeatLastCapture))
 
         menu.addItem(.separator())
-        addItem("Extract Text (OCR)", key: "o", action: #selector(menuCaptureOCR))
-        addItem("Decode Barcode / QR", action: #selector(menuCaptureQR))
+        addHeader("Intelligence")
+        addItem("Extract Text (OCR)", symbol: "text.viewfinder", key: "o", action: #selector(menuCaptureOCR))
+        addItem("Decode Barcode / QR", symbol: "qrcode.viewfinder", action: #selector(menuCaptureQR))
 
         menu.addItem(.separator())
-        addItem("Pin Clipboard", key: "3", action: #selector(menuPinClipboard))
-        addItem("New Editable Color Card", action: #selector(menuNewColorCard))
-        addItem("Whiteboard Mode", key: "w", action: #selector(menuWhiteboard))
-        addItem("Transparent Whiteboard", action: #selector(menuTransparentWhiteboard))
+        addHeader("Workspace & Pins")
+        addItem("Pin Clipboard", symbol: "pin", key: "3", action: #selector(menuPinClipboard))
+        addItem("New Editable Color Card", symbol: "swatchpalette", action: #selector(menuNewColorCard))
+        addItem("Whiteboard Mode", symbol: "rectangle.and.pencil.and.ellipsis", key: "w", action: #selector(menuWhiteboard))
+        addItem("Transparent Whiteboard", symbol: "checkerboard.rectangle", action: #selector(menuTransparentWhiteboard))
+        addItem("Join Shared Whiteboard…", symbol: "person.2.wave.2", action: #selector(menuJoinSharedWhiteboard))
+        menu.addItem(.separator())
+        addItem("Pin Groups & Workspace (\(pinWorkspace.pins.count))", symbol: "square.stack.3d.up", action: #selector(menuOpenGroupManager))
+        addItem("Capture History (\(historyEntries.count))", symbol: "clock.arrow.circlepath", key: "h", action: #selector(menuOpenHistory))
 
         menu.addItem(.separator())
-        addItem("Image Groups & Pins (\(pinWorkspace.pins.count))", action: #selector(menuOpenGroupManager))
-        addItem("Capture History (\(historyEntries.count))", key: "h", action: #selector(menuOpenHistory))
-
+        addItem("Settings…", symbol: "gearshape", key: ",", action: #selector(menuOpenSettings))
+        addItem("Permissions Guide…", symbol: "checkmark.shield", action: #selector(menuOpenPermissions))
+        addItem(proMenuTitle(), symbol: "sparkles", action: #selector(menuOpenPaywall))
         menu.addItem(.separator())
-        addItem("Settings…", key: ",", action: #selector(menuOpenSettings))
-        addItem("Permissions Guide…", action: #selector(menuOpenPermissions))
-        addItem(proMenuTitle(), action: #selector(menuOpenPaywall))
-        menu.addItem(.separator())
-        addItem("Quit SuperCapture", key: "q", action: #selector(menuQuit))
+        addItem("Quit SuperCapture", symbol: "power", key: "q", action: #selector(menuQuit))
 
         return menu
     }
@@ -223,19 +245,13 @@ public final class AppCoordinator: ObservableObject {
     @objc private func menuNewColorCard() { addEditableColorCard(color: .studioCobalt, label: "Studio Cobalt") }
     @objc private func menuWhiteboard() { openWhiteboard(transparent: false) }
     @objc private func menuTransparentWhiteboard() { openWhiteboard(transparent: true) }
+    @objc private func menuJoinSharedWhiteboard() { openJoinWhiteboardWindow() }
     @objc private func menuOpenGroupManager() { openGroupManagerWindow() }
     @objc private func menuOpenHistory() { openHistoryWindow() }
     @objc private func menuOpenSettings() { openSettingsWindow() }
     @objc private func menuOpenPermissions() { openPermissionsWindow() }
     @objc private func menuOpenPaywall() { openPaywallWindow() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
-
-    private enum CapturePostAction {
-        case annotate
-        case pinImmediately
-        case ocr
-        case qr
-    }
 
     private func handleTrayAction(_ action: TrayClickAction) {
         switch action {
@@ -292,7 +308,10 @@ public final class AppCoordinator: ObservableObject {
         }
     }
 
-    private func startRegionCapture(mode: CaptureMode, postAction: CapturePostAction = .annotate) {
+    private func startRegionCapture(
+        mode: CaptureMode,
+        postAction: CaptureOverlayCompletionAction = .annotate(initialTool: nil)
+    ) {
         let prefs = preferencesStore.preferences
         Task { [weak self] in
             guard let self else { return }
@@ -311,9 +330,10 @@ public final class AppCoordinator: ObservableObject {
                     },
                     initialMode: mode,
                     initialAspectRatio: .free,
+                    defaultCompletionAction: postAction,
                     onCancel: {},
-                    onCompleteSelection: { [weak self] croppedImage, document in
-                        self?.handleCompletedCapture(image: croppedImage, document: document, postAction: postAction)
+                    onCompleteAction: { [weak self] croppedImage, document, chosenAction in
+                        self?.handleCompletedCapture(image: croppedImage, document: document, postAction: chosenAction)
                     }
                 )
             } catch {
@@ -322,7 +342,7 @@ public final class AppCoordinator: ObservableObject {
         }
     }
 
-    private func startActiveWindowCapture(postAction: CapturePostAction = .annotate) {
+    private func startActiveWindowCapture(postAction: CaptureOverlayCompletionAction = .annotate(initialTool: nil)) {
         let prefs = preferencesStore.preferences
         Task { [weak self] in
             guard let self else { return }
@@ -383,7 +403,7 @@ public final class AppCoordinator: ObservableObject {
                         colorGamut: frame.colorGamut,
                         sourceMetadata: metadata
                     )
-                    handleCompletedCapture(image: frame.image, document: doc, postAction: .annotate)
+                    handleCompletedCapture(image: frame.image, document: doc, postAction: .annotate(initialTool: nil))
                 } else {
                     let frame = try await captureEngine.captureDisplay(includeCursor: metadata.includedCursor)
                     let pixelRect = DisplayCoordinateSpace.toPixelRect(
@@ -398,7 +418,7 @@ public final class AppCoordinator: ObservableObject {
                         colorGamut: frame.colorGamut,
                         sourceMetadata: metadata
                     )
-                    handleCompletedCapture(image: cropped, document: doc, postAction: .annotate)
+                    handleCompletedCapture(image: cropped, document: doc, postAction: .annotate(initialTool: nil))
                 }
             } catch {
                 openPermissionsWindow()
@@ -409,7 +429,7 @@ public final class AppCoordinator: ObservableObject {
     private func handleCompletedCapture(
         image: CGImage,
         document: AnnotationDocument,
-        postAction: CapturePostAction
+        postAction: CaptureOverlayCompletionAction
     ) {
         lastCaptureMetadata = document.sourceMetadata
         archiveCaptureToHistory(baseImage: image, document: document)
@@ -419,10 +439,16 @@ public final class AppCoordinator: ObservableObject {
         }
 
         switch postAction {
-        case .annotate:
-            openAnnotationStudio(baseImage: image, document: document)
-        case .pinImmediately:
+        case let .annotate(initialTool):
+            openAnnotationStudio(baseImage: image, document: document, initialTool: initialTool ?? .arrow)
+        case .pin:
             pinDocument(document, baseImage: image)
+        case .copy:
+            copyRendered(document: document, baseImage: image, asFile: false)
+        case .copyAsFile:
+            copyRendered(document: document, baseImage: image, asFile: true)
+        case .save:
+            saveRenderedInteractive(document: document, baseImage: image)
         case .ocr:
             runOCR(document: document, baseImage: image)
         case .qr:
@@ -443,33 +469,51 @@ public final class AppCoordinator: ObservableObject {
         openAnnotationStudio(baseImage: nil, document: doc)
     }
 
-    private func openAnnotationStudio(baseImage: CGImage?, document: AnnotationDocument) {
+    private func openAnnotationStudio(
+        baseImage: CGImage?,
+        document: AnnotationDocument,
+        initialTool: AnnotationToolKind = .arrow,
+        preserveActiveCollaboration: Bool = false
+    ) {
+        if !preserveActiveCollaboration && whiteboardCollaboration.mode != .idle {
+            whiteboardCollaboration.stopSession()
+        }
         let paletteBinding = Binding<ColorPalette>(
             get: { self.preferencesStore.preferences.palette },
             set: { self.preferencesStore.preferences.palette = $0 }
         )
+        let collabSession = document.sourceMetadata.captureKind == .whiteboard ? whiteboardCollaboration : nil
         overlayController.openAnnotationStudioWindow(
             baseImage: baseImage,
             document: document,
+            initialTool: initialTool,
+            collaborationSession: collabSession,
             palette: paletteBinding,
             sendToAppBundleIDs: preferencesStore.preferences.sendToAppBundleIDs,
             actions: makeAnnotationActions()
         )
     }
 
+    private func closeStudioAndCollaboration() {
+        if whiteboardCollaboration.mode != .idle {
+            whiteboardCollaboration.stopSession()
+        }
+        overlayController.closeAnnotationStudio()
+    }
+
     private func makeAnnotationActions() -> AnnotationActions {
         AnnotationActions(
             onPin: { [weak self] doc, base in
-                self?.overlayController.closeAnnotationStudio()
+                self?.closeStudioAndCollaboration()
                 self?.pinDocument(doc, baseImage: base)
             },
             onCopy: { [weak self] doc, base in
                 self?.copyRendered(document: doc, baseImage: base, asFile: false)
-                self?.overlayController.closeAnnotationStudio()
+                self?.closeStudioAndCollaboration()
             },
             onCopyAsFile: { [weak self] doc, base in
                 self?.copyRendered(document: doc, baseImage: base, asFile: true)
-                self?.overlayController.closeAnnotationStudio()
+                self?.closeStudioAndCollaboration()
             },
             onSave: { [weak self] doc, base in
                 self?.saveRenderedInteractive(document: doc, baseImage: base)
@@ -498,7 +542,7 @@ public final class AppCoordinator: ObservableObject {
                 self?.refreshCapture(metadata: doc.sourceMetadata)
             },
             onClose: { [weak self] in
-                self?.overlayController.closeAnnotationStudio()
+                self?.closeStudioAndCollaboration()
             }
         )
     }
@@ -957,7 +1001,7 @@ public final class AppCoordinator: ObservableObject {
         case let .capture(options):
             switch options.target {
             case .interactive:
-                let post: CapturePostAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pinImmediately : .annotate))
+                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .annotate(initialTool: nil)))
                 if options.delaySeconds > 0 {
                     startDelayedCapture(seconds: options.delaySeconds)
                 } else {
@@ -965,7 +1009,7 @@ public final class AppCoordinator: ObservableObject {
                 }
                 return "OK: interactive capture started"
             case .activeWindow:
-                let post: CapturePostAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pinImmediately : .annotate))
+                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .annotate(initialTool: nil)))
                 startActiveWindowCapture(postAction: post)
                 return "OK: active window capture triggered"
             case let .region(rect):
@@ -1014,13 +1058,41 @@ public final class AppCoordinator: ObservableObject {
 
     public func openSettingsWindow() {
         let host = ObservedSettingsHost(coordinator: self)
-        settingsWindow = presentUtilityWindow(existing: settingsWindow, title: "SuperCapture Settings", rootView: host)
+        settingsWindow = presentUtilityWindow(
+            existing: settingsWindow,
+            spec: UtilityWindowSpec(
+                title: "SuperCapture Settings",
+                defaultSize: NSSize(width: 680, height: 500),
+                minSize: NSSize(width: 620, height: 440),
+                resizable: true,
+                fullSizeContent: true,
+                transparentTitlebar: false,
+                autosaveName: "SuperCapture.SettingsWindow"
+            ),
+            rootView: host
+        )
     }
 
     public func openHistoryWindow() {
         refreshHistoryList()
         let host = ObservedHistoryHost(coordinator: self)
-        historyWindow = presentUtilityWindow(existing: historyWindow, title: "Capture History", rootView: host)
+        historyWindow = presentUtilityWindow(
+            existing: historyWindow,
+            spec: UtilityWindowSpec(
+                title: "Capture History",
+                defaultSize: NSSize(width: 880, height: 580),
+                minSize: NSSize(width: 680, height: 440),
+                resizable: true,
+                fullSizeContent: true,
+                transparentTitlebar: false,
+                autosaveName: "SuperCapture.HistoryWindow"
+            ),
+            rootView: host
+        )
+    }
+
+    public func triggerRegionCaptureFromUI() {
+        startRegionCapture(mode: .region)
     }
 
     public func reEditHistoryEntry(_ entry: HistoryEntrySummary) {
@@ -1104,19 +1176,130 @@ public final class AppCoordinator: ObservableObject {
             return
         }
         let host = ObservedGroupManagerHost(coordinator: self)
-        groupManagerWindow = presentUtilityWindow(existing: groupManagerWindow, title: "Image Groups & Pins", rootView: host)
+        groupManagerWindow = presentUtilityWindow(
+            existing: groupManagerWindow,
+            spec: UtilityWindowSpec(
+                title: "Pin Groups & Workspace",
+                defaultSize: NSSize(width: 720, height: 500),
+                minSize: NSSize(width: 580, height: 420),
+                resizable: true,
+                fullSizeContent: true,
+                transparentTitlebar: false,
+                autosaveName: "SuperCapture.PinGroupsWindow"
+            ),
+            rootView: host
+        )
+    }
+
+    public func openJoinWhiteboardWindow() {
+        let view = JoinWhiteboardSheetView(
+            session: whiteboardCollaboration,
+            onDismiss: { [weak self] in
+                self?.whiteboardCollaboration.stopDiscoveryIfNeeded()
+                self?.joinWhiteboardWindow?.close()
+            }
+        )
+        joinWhiteboardWindow = presentUtilityWindow(
+            existing: joinWhiteboardWindow,
+            spec: UtilityWindowSpec(
+                title: "Join Shared Whiteboard",
+                defaultSize: NSSize(width: 380, height: 420),
+                minSize: NSSize(width: 360, height: 380),
+                resizable: false,
+                fullSizeContent: true,
+                transparentTitlebar: true,
+                autosaveName: nil
+            ),
+            rootView: view,
+            onClose: { [weak self] in
+                self?.whiteboardCollaboration.stopDiscoveryIfNeeded()
+                self?.joinWhiteboardWindow = nil
+            }
+        )
     }
 
     public func openPermissionsWindow() {
-        let view = PermissionsGuideView(channel: capabilityProvider.channel) { [weak self] in
-            self?.permissionsWindow?.close()
+        let canRelaunch = capabilityProvider.channel == .direct
+        let relaunchAction: (@MainActor () -> Void)? = canRelaunch ? { @MainActor [weak self] in
+            self?.relaunchDirectApp()
+            return
+        } : nil
+        let view = PermissionsGuideView(
+            channel: capabilityProvider.channel,
+            accessibilityStatusProvider: { [weak self] in
+                self?.capabilityProvider.isAccessibilityGranted ?? false
+            },
+            onRequestAccessibilityPrompt: { [weak self] in
+                self?.capabilityProvider.requestAccessibilityPrompt()
+            },
+            onSidecarModeChanged: { [weak self] active in
+                self?.setPermissionsSidecarFloating(active)
+            },
+            onRelaunchRequested: relaunchAction,
+            onDismiss: { [weak self] in
+                self?.permissionsWindow?.close()
+            }
+        )
+        permissionsWindow = presentUtilityWindow(
+            existing: permissionsWindow,
+            spec: UtilityWindowSpec(
+                title: "System Permissions",
+                defaultSize: NSSize(width: 488, height: 540),
+                minSize: NSSize(width: 488, height: 340),
+                resizable: false,
+                fullSizeContent: true,
+                transparentTitlebar: true,
+                autosaveName: nil
+            ),
+            rootView: view,
+            onClose: { [weak self] in
+                self?.setPermissionsSidecarFloating(false)
+                self?.permissionsWindow = nil
+            }
+        )
+    }
+
+    private func setPermissionsSidecarFloating(_ active: Bool) {
+        guard let window = permissionsWindow else { return }
+        window.level = active ? .floating : .normal
+        window.collectionBehavior = active
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            : [.moveToActiveSpace]
+        if active, let visible = NSScreen.main?.visibleFrame {
+            let sidecarX = min(visible.maxX - window.frame.width - 28, max(visible.minX + 28, visible.maxX - window.frame.width - 36))
+            let sidecarY = max(visible.minY + 40, visible.midY - window.frame.height / 2)
+            window.setFrameOrigin(NSPoint(x: sidecarX, y: sidecarY))
+            window.orderFrontRegardless()
         }
-        permissionsWindow = presentUtilityWindow(existing: permissionsWindow, title: "Permissions", rootView: view)
+    }
+
+    private func relaunchDirectApp() {
+        capabilityProvider.stopCLIAutomationServer()
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     public func openPaywallWindow() {
         let host = ObservedPaywallHost(coordinator: self)
-        paywallWindow = presentUtilityWindow(existing: paywallWindow, title: "SuperCapture Pro", rootView: host)
+        paywallWindow = presentUtilityWindow(
+            existing: paywallWindow,
+            spec: UtilityWindowSpec(
+                title: "SuperCapture Pro",
+                defaultSize: NSSize(width: 512, height: 590),
+                minSize: NSSize(width: 512, height: 560),
+                resizable: false,
+                fullSizeContent: true,
+                transparentTitlebar: true,
+                autosaveName: nil
+            ),
+            rootView: host
+        )
     }
 
     public func handleSelectAutoSaveFolder() {
@@ -1207,21 +1390,76 @@ public final class AppCoordinator: ObservableObject {
         paywallWindow?.close()
     }
 
-    private func presentUtilityWindow<V: View>(existing: NSWindow?, title: String, rootView: V) -> NSWindow {
+    private struct UtilityWindowSpec {
+        let title: String
+        let defaultSize: NSSize
+        let minSize: NSSize
+        let resizable: Bool
+        let fullSizeContent: Bool
+        let transparentTitlebar: Bool
+        let autosaveName: String?
+    }
+
+    private func presentUtilityWindow<V: View>(
+        existing: NSWindow?,
+        spec: UtilityWindowSpec,
+        rootView: V,
+        onClose: (@MainActor () -> Void)? = nil
+    ) -> NSWindow {
         if let existing {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return existing
         }
+        var styleMask: NSWindow.StyleMask = [.titled, .closable]
+        if spec.resizable {
+            styleMask.insert([.miniaturizable, .resizable])
+        }
+        if spec.fullSizeContent {
+            styleMask.insert(.fullSizeContentView)
+        }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(origin: .zero, size: spec.defaultSize),
+            styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
-        window.title = title
-        window.contentView = NSHostingView(rootView: rootView)
-        window.center()
+        window.title = spec.title
+        window.minSize = spec.minSize
+        window.backgroundColor = .windowBackgroundColor
+        window.toolbarStyle = .unified
+        if spec.transparentTitlebar {
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
+        }
+        let hostingController = NSHostingController(rootView: rootView)
+        if !spec.resizable {
+            hostingController.sizingOptions = [.intrinsicContentSize]
+        }
+        window.contentViewController = hostingController
+        if !spec.resizable {
+            let fitting = hostingController.view.fittingSize
+            window.setContentSize(NSSize(width: spec.defaultSize.width, height: max(spec.minSize.height, fitting.height)))
+        }
+        if let autosaveName = spec.autosaveName, window.setFrameAutosaveName(autosaveName) {
+            if window.frame.width < spec.minSize.width || window.frame.height < spec.minSize.height {
+                window.setContentSize(spec.defaultSize)
+                window.center()
+            }
+        } else {
+            window.center()
+        }
+        if let onClose {
+            let windowID = ObjectIdentifier(window)
+            let delegate = UtilityWindowCloseDelegate { [weak self, weak window] in
+                self?.utilityWindowDelegates.removeValue(forKey: windowID)
+                window?.contentViewController = nil
+                onClose()
+            }
+            utilityWindowDelegates[windowID] = delegate
+            window.delegate = delegate
+        }
         window.isReleasedWhenClosed = false
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -1331,7 +1569,8 @@ private struct ObservedHistoryHost: View {
             onCopy: { entry in coordinator.copyHistoryEntry(entry) },
             onOCR: { entry in coordinator.handleHistoryOCR(entry) },
             onDelete: { id in coordinator.handleDeleteHistoryEntry(id) },
-            onPurgeAll: { coordinator.handlePurgeHistory() }
+            onPurgeAll: { coordinator.handlePurgeHistory() },
+            onCaptureNew: { coordinator.triggerRegionCaptureFromUI() }
         )
     }
 }
@@ -1363,6 +1602,19 @@ private struct ObservedPaywallHost: View {
                 : nil,
             onDismiss: { coordinator.dismissPaywall() }
         )
+    }
+}
+
+@MainActor
+private final class UtilityWindowCloseDelegate: NSObject, NSWindowDelegate {
+    private let onClosed: @MainActor () -> Void
+
+    init(onClosed: @escaping @MainActor () -> Void) {
+        self.onClosed = onClosed
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onClosed()
     }
 }
 

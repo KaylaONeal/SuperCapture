@@ -4,8 +4,11 @@ import SuperCaptureCore
 @MainActor
 public final class MASCapabilityProvider: DistributionCapabilityProvider {
     public let channel: DistributionChannel = .macAppStore
+    public var isAccessibilityGranted: Bool { false }
 
     public init() {}
+
+    public func requestAccessibilityPrompt() {}
 
     public func detectElementHierarchy(at screenPoint: DisplayPoint) -> [DetectedElementBounds] {
         []

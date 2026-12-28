@@ -1,0 +1,107 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.195,0.212,0.255,1.000",
+      "display-p3:0.082,0.094,0.122,1.000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.112,0.124,0.156,1.000",
+          "display-p3:0.042,0.048,0.066,1.000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "blur-material": 0.06,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "prism-glint.svg",
+          "name": "Specular Lens Catchlight"
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.25
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.05
+      }
+    },
+    {
+      "blur-material": 0.04,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "prism-pupil.svg",
+          "name": "Obsidian Optical Pupil"
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": true,
+        "value": 0.03
+      }
+    },
+    {
+      "blur-material": 0.18,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "prism-orb.svg",
+          "name": "Chromatic Prism Lens Orb"
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      }
+    },
+    {
+      "blur-material": 0.22,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "c-frame.svg",
+          "name": "Sculpted Platinum Viewport Frame"
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.16
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}
