@@ -109,7 +109,16 @@ public final class LaunchAtLoginController: ObservableObject {
 
     private static func friendlyErrorMessage(for error: any Error) -> String {
         let nsError = error as NSError
-        if nsError.code == Int(kSMErrorInvalidSignature) {
+        var smDomains: Set<String> = [
+            "SMAppServiceErrorDomain",
+            "kSMErrorDomainFramework",
+            "kSMErrorDomainIPC",
+            "kSMErrorDomainLaunchd"
+        ]
+        if #available(macOS 15.0, *) {
+            smDomains.insert(SMAppServiceErrorDomain)
+        }
+        if smDomains.contains(nsError.domain) && nsError.code == Int(kSMErrorInvalidSignature) {
             return "Launch at Login requires a code-signed app bundle."
         }
         return error.localizedDescription

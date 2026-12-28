@@ -50,7 +50,7 @@ actor VisionWarmupCoordinator {
 
     init(
         performWarmup: @escaping @Sendable ([String]) async -> Bool = { languages in
-            VisionWarmupCoordinator.runSyntheticWarmup(recognitionLanguages: languages)
+            await VisionWarmupCoordinator.runSyntheticWarmup(recognitionLanguages: languages)
         }
     ) {
         self.performWarmup = performWarmup
@@ -72,7 +72,7 @@ actor VisionWarmupCoordinator {
             return
         case nil:
             let work = performWarmup
-            let task = Task.detached(priority: .utility) { [weak self] in
+            let task = Task(priority: .utility) { [weak self] in
                 let succeeded = await work(recognitionLanguages)
                 await self?.finishWarmup(for: recognitionLanguages, succeeded: succeeded)
             }
@@ -99,19 +99,26 @@ actor VisionWarmupCoordinator {
         }
     }
 
-    private static func runSyntheticWarmup(recognitionLanguages: [String]) -> Bool {
-        guard let image = makeWarmupImage() else { return false }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = recognitionLanguages
+    private static func runSyntheticWarmup(recognitionLanguages: [String]) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                guard let image = makeWarmupImage() else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = recognitionLanguages
 
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        do {
-            try handler.perform([request])
-            return true
-        } catch {
-            return false
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                do {
+                    try handler.perform([request])
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
         }
     }
 
@@ -184,55 +191,66 @@ public struct VisionAnalyzer: Sendable {
     ) async throws -> OCRResult {
         await warmupCoordinator.awaitInFlightIfNeeded(for: recognitionLanguages)
 
-        let result = try await Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = recognitionLanguages
+        let result: OCRResult = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = recognitionLanguages
 
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            try handler.perform([request])
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                do {
+                    try handler.perform([request])
+                    let observations = request.results ?? []
+                    var blocks: [OCRTextBlock] = []
+                    blocks.reserveCapacity(observations.count)
 
-            let observations = request.results ?? []
-            var blocks: [OCRTextBlock] = []
-            blocks.reserveCapacity(observations.count)
+                    for observation in observations {
+                        guard let candidate = observation.topCandidates(1).first else { continue }
+                        let box = Self.topLeftNormalizedRect(from: observation.boundingBox)
+                        blocks.append(
+                            OCRTextBlock(
+                                text: candidate.string,
+                                confidence: Double(candidate.confidence),
+                                normalizedBoundingBox: box
+                            )
+                        )
+                    }
 
-            for observation in observations {
-                guard let candidate = observation.topCandidates(1).first else { continue }
-                let box = Self.topLeftNormalizedRect(from: observation.boundingBox)
-                blocks.append(
-                    OCRTextBlock(
-                        text: candidate.string,
-                        confidence: Double(candidate.confidence),
-                        normalizedBoundingBox: box
-                    )
-                )
+                    let fullText = blocks.map(\.text).joined(separator: "\n")
+                    continuation.resume(returning: OCRResult(fullText: fullText, blocks: blocks))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
-
-            let fullText = blocks.map(\.text).joined(separator: "\n")
-            return OCRResult(fullText: fullText, blocks: blocks)
-        }.value
+        }
 
         await warmupCoordinator.markWarmed(for: recognitionLanguages)
         return result
     }
 
     public func decodeBarcodes(from image: CGImage) async throws -> [DecodedBarcode] {
-        try await Task.detached(priority: .userInitiated) {
-            let request = VNDetectBarcodesRequest()
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            try handler.perform([request])
-
-            let observations = request.results ?? []
-            return observations.compactMap { observation in
-                guard let payload = observation.payloadStringValue else { return nil }
-                return DecodedBarcode(
-                    payload: payload,
-                    symbology: observation.symbology.rawValue,
-                    normalizedBoundingBox: Self.topLeftNormalizedRect(from: observation.boundingBox)
-                )
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let request = VNDetectBarcodesRequest()
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                do {
+                    try handler.perform([request])
+                    let observations = request.results ?? []
+                    let decoded = observations.compactMap { observation -> DecodedBarcode? in
+                        guard let payload = observation.payloadStringValue else { return nil }
+                        return DecodedBarcode(
+                            payload: payload,
+                            symbology: observation.symbology.rawValue,
+                            normalizedBoundingBox: Self.topLeftNormalizedRect(from: observation.boundingBox)
+                        )
+                    }
+                    continuation.resume(returning: decoded)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
-        }.value
+        }
     }
 
     private static func topLeftNormalizedRect(from visionRect: CGRect) -> PointRect {

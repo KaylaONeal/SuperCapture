@@ -755,7 +755,9 @@ private final class CaptureOverlayViewModel: ObservableObject {
                 sel.activeTarget = nil
             }
             if moved != previousRect {
-                if inlineEditor != nil {
+                if var editor = inlineEditor {
+                    InlineCaptureRebase.rebase(&editor, from: previousRect, to: moved)
+                    inlineEditor = editor
                     refreshCroppedBaseAndInlineRender()
                 } else {
                     croppedBaseImage = nil
@@ -876,6 +878,11 @@ private final class CaptureOverlayViewModel: ObservableObject {
             }
             if !selectedNodeIDs.isEmpty {
                 selectedNodeIDs.removeAll()
+                return true
+            }
+            if activeAnnotationTool != nil {
+                interactionMode = .adjustingSelection
+                inlineGestureState = .idle
                 return true
             }
             onCancel()
@@ -1026,7 +1033,9 @@ private final class CaptureOverlayViewModel: ObservableObject {
             updateCursorPointOnly(clamped)
             refreshSampledColor(at: clamped)
             if selection.rect != previousRect {
-                if inlineEditor != nil {
+                if var editor = inlineEditor {
+                    InlineCaptureRebase.rebase(&editor, from: previousRect, to: selection.rect)
+                    inlineEditor = editor
                     refreshCroppedBaseAndInlineRender()
                 } else {
                     croppedBaseImage = nil
@@ -1516,7 +1525,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
     private func hitTestResizeHandle(localPoint: DisplayPoint) -> OverlayResizeHandle? {
         let rect = localSelectionRect
         guard !rect.isEmpty else { return nil }
-        let tolerance: CGFloat = 10
+        let tolerance: CGFloat = activeAnnotationTool == nil ? 10 : 6
         for handle in OverlayResizeHandle.allCases {
             let center = handlePosition(handle, in: rect)
             if hypot(CGFloat(localPoint.x) - center.x, CGFloat(localPoint.y) - center.y) <= tolerance {
