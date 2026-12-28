@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Vision
 
@@ -36,14 +37,154 @@ public struct DecodedBarcode: Codable, Hashable, Sendable {
     }
 }
 
+actor VisionWarmupCoordinator {
+    static let shared = VisionWarmupCoordinator()
+
+    private enum WarmupState {
+        case warming(Task<Void, Never>)
+        case warmed
+    }
+
+    private let performWarmup: @Sendable ([String]) async -> Bool
+    private var states: [[String]: WarmupState] = [:]
+
+    init(
+        performWarmup: @escaping @Sendable ([String]) async -> Bool = { languages in
+            VisionWarmupCoordinator.runSyntheticWarmup(recognitionLanguages: languages)
+        }
+    ) {
+        self.performWarmup = performWarmup
+    }
+
+    func isWarmed(for recognitionLanguages: [String]) -> Bool {
+        if case .warmed = states[recognitionLanguages] {
+            return true
+        }
+        return false
+    }
+
+    func prewarm(recognitionLanguages: [String]) async {
+        switch states[recognitionLanguages] {
+        case .warmed:
+            return
+        case let .warming(existing):
+            await existing.value
+            return
+        case nil:
+            let work = performWarmup
+            let task = Task.detached(priority: .utility) { [weak self] in
+                let succeeded = await work(recognitionLanguages)
+                await self?.finishWarmup(for: recognitionLanguages, succeeded: succeeded)
+            }
+            states[recognitionLanguages] = .warming(task)
+            await task.value
+        }
+    }
+
+    func awaitInFlightIfNeeded(for recognitionLanguages: [String]) async {
+        if case let .warming(task) = states[recognitionLanguages] {
+            await task.value
+        }
+    }
+
+    func markWarmed(for recognitionLanguages: [String]) {
+        states[recognitionLanguages] = .warmed
+    }
+
+    private func finishWarmup(for recognitionLanguages: [String], succeeded: Bool) {
+        if succeeded {
+            states[recognitionLanguages] = .warmed
+        } else if case .warming = states[recognitionLanguages] {
+            states.removeValue(forKey: recognitionLanguages)
+        }
+    }
+
+    private static func runSyntheticWarmup(recognitionLanguages: [String]) -> Bool {
+        guard let image = makeWarmupImage() else { return false }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = recognitionLanguages
+
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do {
+            try handler.perform([request])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func makeWarmupImage() -> CGImage? {
+        let width = 128
+        let height = 48
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: width * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+
+        context.setFillColor(CGColor(gray: 1.0, alpha: 1.0))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        let font = CTFontCreateUIFontForLanguage(.system, 24, nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, 24, nil)
+        let attributes: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any
+        ]
+        guard let attributed = CFAttributedStringCreate(nil, "测试A" as CFString, attributes as CFDictionary) else {
+            return nil
+        }
+        let line = CTLineCreateWithAttributedString(attributed)
+        context.setFillColor(CGColor(gray: 0.0, alpha: 1.0))
+        context.setTextDrawingMode(.fill)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: 12, y: 14)
+        CTLineDraw(line, context)
+        return context.makeImage()
+    }
+}
+
 public struct VisionAnalyzer: Sendable {
-    public init() {}
+    public static let defaultRecognitionLanguages = ["zh-Hans", "en-US", "ja-JP"]
+
+    private let warmupCoordinator: VisionWarmupCoordinator
+
+    public init(isolatedWarmup: Bool = false) {
+        self.warmupCoordinator = isolatedWarmup ? VisionWarmupCoordinator() : .shared
+    }
+
+    internal init(warmupCoordinator: VisionWarmupCoordinator) {
+        self.warmupCoordinator = warmupCoordinator
+    }
+
+    public func prewarm(
+        recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
+    ) async {
+        await warmupCoordinator.prewarm(recognitionLanguages: recognitionLanguages)
+    }
+
+    public func isWarmed(
+        for recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
+    ) async -> Bool {
+        await warmupCoordinator.isWarmed(for: recognitionLanguages)
+    }
 
     public func extractText(
         from image: CGImage,
-        recognitionLanguages: [String] = ["zh-Hans", "en-US", "ja-JP"]
+        recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
     ) async throws -> OCRResult {
-        try await Task.detached(priority: .userInitiated) {
+        await warmupCoordinator.awaitInFlightIfNeeded(for: recognitionLanguages)
+
+        let result = try await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
@@ -71,6 +212,9 @@ public struct VisionAnalyzer: Sendable {
             let fullText = blocks.map(\.text).joined(separator: "\n")
             return OCRResult(fullText: fullText, blocks: blocks)
         }.value
+
+        await warmupCoordinator.markWarmed(for: recognitionLanguages)
+        return result
     }
 
     public func decodeBarcodes(from image: CGImage) async throws -> [DecodedBarcode] {

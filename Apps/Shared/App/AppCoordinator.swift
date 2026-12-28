@@ -37,6 +37,9 @@ public final class AppCoordinator: ObservableObject {
     private var permissionsWindow: NSWindow?
     private var joinWhiteboardWindow: NSWindow?
     private var utilityWindowDelegates: [ObjectIdentifier: UtilityWindowCloseDelegate] = [:]
+    private let hudController = TransientHUDController()
+    private var ocrPrewarmTask: Task<Void, Never>?
+    private var activeOCRGeneration: UInt64 = 0
     private var delayTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -100,6 +103,14 @@ public final class AppCoordinator: ObservableObject {
         reapplyHotkeysAndAutomation()
         refreshHistoryList()
 
+        ocrPrewarmTask?.cancel()
+        let analyzer = visionAnalyzer
+        ocrPrewarmTask = Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            await analyzer.prewarm()
+        }
+
         if capabilityProvider.channel == .macAppStore {
             entitlementService.startListening()
             Task {
@@ -110,6 +121,9 @@ public final class AppCoordinator: ObservableObject {
 
     public func shutdown() {
         delayTask?.cancel()
+        ocrPrewarmTask?.cancel()
+        ocrPrewarmTask = nil
+        hudController.dismiss()
         hotkeyManager.teardown()
         capabilityProvider.stopHotCornerMonitoring()
         capabilityProvider.stopCLIAutomationServer()
@@ -906,23 +920,64 @@ public final class AppCoordinator: ObservableObject {
             openPaywallWindow()
             return
         }
-        guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: false) else { return }
-        runOCR(image: rendered)
+        if let base = baseImage, !document.requiresRenderingForAnalysis {
+            runOCR(image: base)
+            return
+        }
+        activeOCRGeneration &+= 1
+        let generation = activeOCRGeneration
+        hudController.showProgress("Recognizing text…")
+        let renderer = self.renderer
+        Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                try? renderer.render(baseImage: baseImage, document: document, forExport: false)
+            }.value
+            guard let self else { return }
+            guard let rendered else {
+                if self.activeOCRGeneration == generation {
+                    self.hudController.showNotice("OCR failed", symbol: "exclamationmark.triangle.fill", tint: StudioTheme.crimson)
+                }
+                return
+            }
+            self.executeOCR(image: rendered, generation: generation)
+        }
     }
 
     private func runOCR(image: CGImage) {
+        activeOCRGeneration &+= 1
+        let generation = activeOCRGeneration
+        hudController.showProgress("Recognizing text…")
+        executeOCR(image: image, generation: generation)
+    }
+
+    private func executeOCR(image: CGImage, generation: UInt64) {
         Task { [weak self] in
-            guard let self, let result = try? await visionAnalyzer.extractText(from: image) else { return }
-            let text = result.fullText.isEmpty ? "No text detected." : result.fullText
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            let size = DisplaySize(width: 340, height: 200)
-            let pin = PinItem(
-                groupID: pinWorkspace.defaultGroupID,
-                content: .textCard(text: text, fontSize: 13),
-                frame: PointRect(origin: defaultPinOrigin(size: size), size: size)
-            )
-            dispatchPin(.addPin(pin))
+            guard let self else { return }
+            do {
+                let result = try await visionAnalyzer.extractText(from: image)
+                let hasText = !result.fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let text = hasText ? result.fullText : "No text detected."
+                if self.activeOCRGeneration == generation {
+                    if hasText {
+                        self.hudController.showNotice("Copied text", symbol: "checkmark.circle.fill", tint: StudioTheme.emerald)
+                    } else {
+                        self.hudController.showNotice("No text detected", symbol: "text.viewfinder", tint: StudioTheme.amber)
+                    }
+                }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                let size = DisplaySize(width: 340, height: 200)
+                let pin = PinItem(
+                    groupID: pinWorkspace.defaultGroupID,
+                    content: .textCard(text: text, fontSize: 13),
+                    frame: PointRect(origin: defaultPinOrigin(size: size), size: size)
+                )
+                dispatchPin(.addPin(pin))
+            } catch {
+                if self.activeOCRGeneration == generation {
+                    self.hudController.showNotice("OCR failed", symbol: "exclamationmark.triangle.fill", tint: StudioTheme.crimson)
+                }
+            }
         }
     }
 
@@ -931,8 +986,18 @@ public final class AppCoordinator: ObservableObject {
             openPaywallWindow()
             return
         }
-        guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: false) else { return }
-        runQR(image: rendered)
+        if let base = baseImage, !document.requiresRenderingForAnalysis {
+            runQR(image: base)
+            return
+        }
+        let renderer = self.renderer
+        Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                try? renderer.render(baseImage: baseImage, document: document, forExport: false)
+            }.value
+            guard let self, let rendered else { return }
+            runQR(image: rendered)
+        }
     }
 
     private func runQR(image: CGImage) {
@@ -952,9 +1017,12 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func archiveCaptureToHistory(baseImage: CGImage, document: AnnotationDocument) {
-        guard let pngData = try? renderer.encode(baseImage, format: .png, quality: 1.0) else { return }
+        let renderer = self.renderer
         Task { [weak self] in
-            guard let self else { return }
+            let pngData = await Task.detached(priority: .utility) {
+                try? renderer.encode(baseImage, format: .png, quality: 1.0)
+            }.value
+            guard let self, let pngData else { return }
             _ = try? await historyStore.saveCapture(
                 id: document.id,
                 imageData: pngData,

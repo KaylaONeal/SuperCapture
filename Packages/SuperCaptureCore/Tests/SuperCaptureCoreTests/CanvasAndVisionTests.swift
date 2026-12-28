@@ -522,6 +522,183 @@ struct CanvasAndVisionTests {
         #expect(ocr.fullText.contains("2026"))
     }
 
+    @Test("VisionAnalyzer isolated warmup starts cold, warms via prewarm and extractText, and coalesces concurrent prewarms")
+    func visionWarmupLifecycleAndCoalescing() async throws {
+        let isolatedPrewarmAnalyzer = VisionAnalyzer(isolatedWarmup: true)
+        #expect(await !isolatedPrewarmAnalyzer.isWarmed())
+        #expect(await !isolatedPrewarmAnalyzer.isWarmed(for: ["en-US"]))
+
+        async let firstPrewarm: Void = isolatedPrewarmAnalyzer.prewarm()
+        async let secondPrewarm: Void = isolatedPrewarmAnalyzer.prewarm()
+        _ = await (firstPrewarm, secondPrewarm)
+
+        #expect(await isolatedPrewarmAnalyzer.isWarmed())
+        #expect(await !isolatedPrewarmAnalyzer.isWarmed(for: ["en-US"]))
+
+        await isolatedPrewarmAnalyzer.prewarm()
+        #expect(await isolatedPrewarmAnalyzer.isWarmed())
+
+        let isolatedExtractAnalyzer = VisionAnalyzer(isolatedWarmup: true)
+        #expect(await !isolatedExtractAnalyzer.isWarmed(for: ["en-US"]))
+
+        let textNode = AnnotationNode(
+            geometry: .text(
+                origin: DisplayPoint(x: 40, y: 70),
+                content: "WARMUP OCR 2026",
+                style: TextStyleSpec(fontSize: 44, isBold: true, textColor: .studioObsidian),
+                measuredSize: DisplaySize(width: 520, height: 60)
+            )
+        )
+        let doc = makeDocument(
+            width: 600,
+            height: 200,
+            scale: .retina2x,
+            presentation: CanvasPresentation(whiteboardMode: .opaque(.studioAlabaster)),
+            nodes: [textNode]
+        )
+        let rendered = try renderer.render(baseImage: nil, document: doc, forExport: true)
+        let ocr = try await isolatedExtractAnalyzer.extractText(from: rendered, recognitionLanguages: ["en-US"])
+        #expect(ocr.fullText.localizedCaseInsensitiveContains("WARMUP"))
+        #expect(ocr.fullText.contains("2026"))
+        #expect(await isolatedExtractAnalyzer.isWarmed(for: ["en-US"]))
+
+        actor WarmupProbe {
+            private(set) var invocations = 0
+            private(set) var finished = false
+            private var startWaiters: [CheckedContinuation<Void, Never>] = []
+            private var releaseContinuation: CheckedContinuation<Bool, Never>?
+
+            func run() async -> Bool {
+                invocations += 1
+                let waiters = startWaiters
+                startWaiters.removeAll()
+                for waiter in waiters {
+                    waiter.resume()
+                }
+                let result = await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+                finished = true
+                return result
+            }
+
+            func waitUntilStarted() async {
+                if invocations > 0 { return }
+                await withCheckedContinuation { continuation in
+                    startWaiters.append(continuation)
+                }
+            }
+
+            func release(success: Bool) {
+                releaseContinuation?.resume(returning: success)
+                releaseContinuation = nil
+            }
+        }
+
+        let probe = WarmupProbe()
+        let coordinator = VisionWarmupCoordinator { _ in
+            await probe.run()
+        }
+        let langs = VisionAnalyzer.defaultRecognitionLanguages
+
+        let taskA = Task { await coordinator.prewarm(recognitionLanguages: langs) }
+        await probe.waitUntilStarted()
+
+        let taskB = Task { await coordinator.prewarm(recognitionLanguages: langs) }
+        let awaiter = Task { () -> Bool in
+            await coordinator.awaitInFlightIfNeeded(for: langs)
+            return await probe.finished
+        }
+
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(await probe.invocations == 1)
+        #expect(await !coordinator.isWarmed(for: langs))
+
+        await probe.release(success: true)
+        _ = await (taskA.value, taskB.value)
+        let sawFinishedBeforeProceeding = await awaiter.value
+
+        #expect(sawFinishedBeforeProceeding)
+        #expect(await probe.invocations == 1)
+        #expect(await coordinator.isWarmed(for: langs))
+
+        await coordinator.prewarm(recognitionLanguages: langs)
+        #expect(await probe.invocations == 1)
+
+        actor RetryCounter {
+            private(set) var attempts = 0
+            func nextResult() -> Bool {
+                attempts += 1
+                return attempts >= 2
+            }
+        }
+        let retryCounter = RetryCounter()
+        let retryCoordinator = VisionWarmupCoordinator { _ in
+            await retryCounter.nextResult()
+        }
+        await retryCoordinator.prewarm(recognitionLanguages: ["en-US"])
+        #expect(await !retryCoordinator.isWarmed(for: ["en-US"]))
+        #expect(await retryCounter.attempts == 1)
+
+        await retryCoordinator.prewarm(recognitionLanguages: ["en-US"])
+        #expect(await retryCoordinator.isWarmed(for: ["en-US"]))
+        #expect(await retryCounter.attempts == 2)
+    }
+
+    @Test("AnnotationDocument.requiresRenderingForAnalysis skips decorative chrome and triggers on content or pixel transforms")
+    func annotationDocumentRequiresRenderingForAnalysis() {
+        let rawDoc = makeDocument()
+        #expect(!rawDoc.requiresRenderingForAnalysis)
+
+        let decorativeChromeDoc = makeDocument(
+            presentation: CanvasPresentation(
+                cornerRadius: 16,
+                shadow: ShadowSpec(isEnabled: true),
+                border: BorderSpec(isEnabled: true, width: 2, color: .studioCobalt),
+                alphaBackground: .solid(.studioAlabaster)
+            )
+        )
+        #expect(!decorativeChromeDoc.requiresRenderingForAnalysis)
+
+        let withNode = makeDocument(
+            nodes: [
+                AnnotationNode(
+                    geometry: .line(
+                        start: DisplayPoint(x: 0, y: 0),
+                        end: DisplayPoint(x: 40, y: 40),
+                        style: StrokeStyleSpec(color: .studioCrimson)
+                    )
+                )
+            ]
+        )
+        #expect(withNode.requiresRenderingForAnalysis)
+
+        let withCrop = makeDocument(
+            presentation: CanvasPresentation(cropRect: PixelRect(x: 10, y: 10, width: 100, height: 100))
+        )
+        #expect(withCrop.requiresRenderingForAnalysis)
+
+        let withGrayscale = makeDocument(
+            presentation: CanvasPresentation(grayscale: true)
+        )
+        #expect(withGrayscale.requiresRenderingForAnalysis)
+
+        let withColorInvert = makeDocument(
+            presentation: CanvasPresentation(colorInverted: true)
+        )
+        #expect(withColorInvert.requiresRenderingForAnalysis)
+
+        let withOpaqueWhiteboard = makeDocument(
+            presentation: CanvasPresentation(whiteboardMode: .opaque(.studioAlabaster))
+        )
+        #expect(withOpaqueWhiteboard.requiresRenderingForAnalysis)
+
+        let withTransparentWhiteboard = makeDocument(
+            presentation: CanvasPresentation(whiteboardMode: .transparent)
+        )
+        #expect(withTransparentWhiteboard.requiresRenderingForAnalysis)
+    }
+
     @Test("CaptureSession state machine handles countdown, hierarchy cycling, custom size, nudge, repeat last, refresh, and whiteboard")
     func captureSessionTransitions() throws {
         let display = DisplayDescriptor(

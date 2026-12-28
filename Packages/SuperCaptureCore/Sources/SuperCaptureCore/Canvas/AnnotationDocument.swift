@@ -78,6 +78,14 @@ public struct AnnotationDocument: Codable, Hashable, Identifiable, Sendable {
             }
             .map(\.element)
     }
+
+    public var requiresRenderingForAnalysis: Bool {
+        !nodes.isEmpty
+            || presentation.cropRect != nil
+            || presentation.grayscale
+            || presentation.colorInverted
+            || presentation.whiteboardMode != .none
+    }
 }
 
 public struct DocumentEditor: Codable, Hashable, Sendable {

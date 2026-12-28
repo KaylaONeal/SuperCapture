@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01776736D9D099EB67DAAF2C /* TransientHUDController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */; };
 		102EE145CDA89AAC6F2AD948 /* SecurityScopedSaveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62C03B745700BC87CAC7F7D2 /* SecurityScopedSaveService.swift */; };
 		115360E0A921303B7A769CD5 /* UIAuditRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91FBDC619AB7DC18D65B8EF /* UIAuditRenderer.swift */; };
 		12037A7676C0A68AE9552037 /* MultipeerWhiteboardService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C9B49D63AB90157852C3DC2 /* MultipeerWhiteboardService.swift */; };
@@ -47,6 +48,7 @@
 		92F15AE72DB52F0F759D9B4C /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F96881B9678B90C50D242C14 /* Carbon.framework */; };
 		954B130B2E1C1C2ECF9E2F98 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 812EF7F2F4618F6B8B690A49 /* UniformTypeIdentifiers.framework */; };
 		9564A83ED24CF4B02F80E6AC /* PinnedWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D636897AD3ADBC339473E27A /* PinnedWindowController.swift */; };
+		978FC27504D7EB24AFED4891 /* TransientHUDController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */; };
 		97F774715933F9FDA429D80D /* PreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C7F0592E7970777741B2B1 /* PreferencesStore.swift */; };
 		9A64E2B33A00CD6E19F1975C /* SuperCaptureApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20D8FAE6D59156B576B44067 /* SuperCaptureApp.swift */; };
 		A3E099FC9781EA3A4CD14AA0 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6B97042B5C26E28623734AF7 /* Assets.xcassets */; };
@@ -126,6 +128,7 @@
 		B70F084F46B0AE6019B3DB4B /* AnnotationCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationCanvasView.swift; sourceTree = "<group>"; };
 		BC85A3C0F76BCBAA090D927F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		C27DAFF7AF28253436C09D01 /* HistoryBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryBrowserView.swift; sourceTree = "<group>"; };
+		C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransientHUDController.swift; sourceTree = "<group>"; };
 		C91FBDC619AB7DC18D65B8EF /* UIAuditRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIAuditRenderer.swift; sourceTree = "<group>"; };
 		D636897AD3ADBC339473E27A /* PinnedWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedWindowController.swift; sourceTree = "<group>"; };
 		D845B297F80846E5ADAA8570 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
@@ -292,6 +295,7 @@
 			isa = PBXGroup;
 			children = (
 				75B7276E8AE2F94114F7AC86 /* FloatingPanelWindow.swift */,
+				C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */,
 			);
 			path = Panels;
 			sourceTree = "<group>";
@@ -566,6 +570,7 @@
 				102EE145CDA89AAC6F2AD948 /* SecurityScopedSaveService.swift in Sources */,
 				FD11075793758989653DE1CD /* SettingsView.swift in Sources */,
 				A8AE8A7C6AC8538C33676FF7 /* SuperCaptureApp.swift in Sources */,
+				01776736D9D099EB67DAAF2C /* TransientHUDController.swift in Sources */,
 				115360E0A921303B7A769CD5 /* UIAuditRenderer.swift in Sources */,
 				AEBE00DE5407EF89AC18A2DE /* WhiteboardSharePopoverView.swift in Sources */,
 			);
@@ -606,6 +611,7 @@
 				E208B17D3F4288F5FF3E8005 /* SecurityScopedSaveService.swift in Sources */,
 				F64C46F9279F020A6F4CB2B0 /* SettingsView.swift in Sources */,
 				9A64E2B33A00CD6E19F1975C /* SuperCaptureApp.swift in Sources */,
+				978FC27504D7EB24AFED4891 /* TransientHUDController.swift in Sources */,
 				7414F89FA5AD0B254CF3173B /* UIAuditRenderer.swift in Sources */,
 				CCD0636E72A62923FC7556A6 /* WhiteboardSharePopoverView.swift in Sources */,
 			);
