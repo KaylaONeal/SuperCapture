@@ -85,6 +85,7 @@ public struct HotkeyRecorderControl: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(isClearHovered ? Color.secondary : Color.secondary.opacity(0.55))
+                        .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
@@ -94,6 +95,10 @@ public struct HotkeyRecorderControl: View {
                 }
                 .help("Clear \(actionLabel) shortcut")
                 .accessibilityLabel("Clear \(actionLabel) shortcut")
+            } else {
+                Color.clear
+                    .frame(width: 16, height: 16)
+                    .allowsHitTesting(false)
             }
         }
         .onAppear {
