@@ -321,28 +321,19 @@ internal struct InlineAnnotationLiveOverlayCanvas: View {
                 width: rawBounds.size.width,
                 height: rawBounds.size.height
             ).insetBy(dx: -4, dy: -4)
-            let center = CGPoint(x: rect.midX, y: rect.midY)
 
-            context.drawLayer { layer in
-                if node.rotationRadians != 0 {
-                    layer.translateBy(x: center.x, y: center.y)
-                    layer.rotate(by: Angle(radians: node.rotationRadians))
-                    layer.translateBy(x: -center.x, y: -center.y)
-                }
+            context.stroke(Path(roundedRect: rect, cornerRadius: 3), with: .color(StudioTheme.cobalt), lineWidth: 1.5)
 
-                layer.stroke(Path(roundedRect: rect, cornerRadius: 3), with: .color(StudioTheme.cobalt), lineWidth: 1.5)
-
-                let corners: [CGPoint] = [
-                    CGPoint(x: rect.minX, y: rect.minY),
-                    CGPoint(x: rect.maxX, y: rect.minY),
-                    CGPoint(x: rect.maxX, y: rect.maxY),
-                    CGPoint(x: rect.minX, y: rect.maxY)
-                ]
-                for pt in corners {
-                    let handle = CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)
-                    layer.fill(Path(handle), with: .color(.white))
-                    layer.stroke(Path(handle), with: .color(StudioTheme.cobalt), lineWidth: 1.25)
-                }
+            let corners: [CGPoint] = [
+                CGPoint(x: rect.minX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.maxY)
+            ]
+            for pt in corners {
+                let handle = CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)
+                context.fill(Path(handle), with: .color(.white))
+                context.stroke(Path(handle), with: .color(StudioTheme.cobalt), lineWidth: 1.25)
             }
         }
     }

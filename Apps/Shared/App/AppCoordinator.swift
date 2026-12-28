@@ -28,6 +28,7 @@ public final class AppCoordinator: ObservableObject {
     @Published public private(set) var historyEntries: [HistoryEntrySummary] = []
     @Published public private(set) var lastCaptureMetadata: CaptureSourceMetadata?
     @Published public private(set) var lastCaptureConfig: CaptureConfig?
+    @Published public private(set) var settingsCloseToken: Int = 0
 
     private var pinnedWindowController: PinnedWindowController!
     private var menuBarController: MenuBarController?
@@ -1197,6 +1198,7 @@ public final class AppCoordinator: ObservableObject {
             rootView: host,
             releaseContentOnClose: false,
             onClose: { [weak self] in
+                self?.settingsCloseToken &+= 1
                 self?.hotkeyManager.setRecordingSuspended(false)
             }
         )
@@ -1686,6 +1688,7 @@ private struct ObservedSettingsHost: View {
             failedHotkeyActions: hotkeyManager.failedRegistrations,
             launchAtLoginStatus: launchAtLoginController.status,
             launchAtLoginError: launchAtLoginController.lastErrorMessage,
+            settingsCloseToken: coordinator.settingsCloseToken,
             onSelectAutoSaveFolder: { coordinator.handleSelectAutoSaveFolder() },
             onExportPalette: { coordinator.handleExportPalette() },
             onImportPalette: { coordinator.handleImportPalette() },

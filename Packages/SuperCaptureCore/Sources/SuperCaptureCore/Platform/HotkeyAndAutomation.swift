@@ -4,23 +4,13 @@ public enum LaunchAtLoginStatus: Equatable, Hashable, Sendable {
     case disabled
     case enabled
     case requiresApproval
-    case unavailable(String)
 
     public var isEffectivelyEnabled: Bool {
         switch self {
         case .enabled, .requiresApproval:
             true
-        case .disabled, .unavailable:
+        case .disabled:
             false
-        }
-    }
-
-    public var canToggle: Bool {
-        switch self {
-        case .unavailable:
-            false
-        case .disabled, .enabled, .requiresApproval:
-            true
         }
     }
 }

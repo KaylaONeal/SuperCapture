@@ -270,23 +270,11 @@ struct CaptureHistoryStoreTests {
 
 @Suite("Hotkey, Template, and CLI Platform")
 struct HotkeyTemplateAndCLITests {
-    @Test("LaunchAtLoginStatus reports effective enabled and toggleability across all four cases")
+    @Test("LaunchAtLoginStatus reports effective enabled state across all three cases")
     func launchAtLoginStatusProperties() {
-        let disabled = LaunchAtLoginStatus.disabled
-        #expect(disabled.isEffectivelyEnabled == false)
-        #expect(disabled.canToggle == true)
-
-        let enabled = LaunchAtLoginStatus.enabled
-        #expect(enabled.isEffectivelyEnabled == true)
-        #expect(enabled.canToggle == true)
-
-        let requiresApproval = LaunchAtLoginStatus.requiresApproval
-        #expect(requiresApproval.isEffectivelyEnabled == true)
-        #expect(requiresApproval.canToggle == true)
-
-        let unavailable = LaunchAtLoginStatus.unavailable("Move SuperCapture to Applications to enable Launch at Login.")
-        #expect(unavailable.isEffectivelyEnabled == false)
-        #expect(unavailable.canToggle == false)
+        #expect(LaunchAtLoginStatus.disabled.isEffectivelyEnabled == false)
+        #expect(LaunchAtLoginStatus.enabled.isEffectivelyEnabled == true)
+        #expect(LaunchAtLoginStatus.requiresApproval.isEffectivelyEnabled == true)
     }
 
     @Test("HotkeyRouter suspends all bindings for ignored frontmost apps and restores them afterward")

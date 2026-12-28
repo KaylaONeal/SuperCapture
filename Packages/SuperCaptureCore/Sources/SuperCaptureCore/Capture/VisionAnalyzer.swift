@@ -169,10 +169,6 @@ public struct VisionAnalyzer: Sendable {
         self.warmupCoordinator = isolatedWarmup ? VisionWarmupCoordinator() : .shared
     }
 
-    internal init(warmupCoordinator: VisionWarmupCoordinator) {
-        self.warmupCoordinator = warmupCoordinator
-    }
-
     public func prewarm(
         recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
     ) async {

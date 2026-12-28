@@ -90,11 +90,6 @@ public final class CaptureOverlayController {
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
 
-        panel.onKeyDownEvent = { [weak panel, weak viewModel] event in
-            guard let panel, let viewModel else { return false }
-            return Self.routeOverlayKeyEvent(event, in: panel, viewModel: viewModel)
-        }
-
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak panel, weak viewModel] event in
             guard let panel, let viewModel, event.window === panel else {
                 return event

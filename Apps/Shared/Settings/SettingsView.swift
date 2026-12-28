@@ -9,6 +9,7 @@ public struct SettingsView: View {
     public let failedHotkeyActions: Set<HotkeyAction>
     public let launchAtLoginStatus: LaunchAtLoginStatus
     public let launchAtLoginError: String?
+    public let settingsCloseToken: Int
     public let onSelectAutoSaveFolder: () -> Void
     public let onExportPalette: () -> Void
     public let onImportPalette: () -> Void
@@ -69,6 +70,7 @@ public struct SettingsView: View {
         failedHotkeyActions: Set<HotkeyAction> = [],
         launchAtLoginStatus: LaunchAtLoginStatus = .disabled,
         launchAtLoginError: String? = nil,
+        settingsCloseToken: Int = 0,
         onSelectAutoSaveFolder: @escaping () -> Void,
         onExportPalette: @escaping () -> Void,
         onImportPalette: @escaping () -> Void,
@@ -87,6 +89,7 @@ public struct SettingsView: View {
         self.failedHotkeyActions = failedHotkeyActions
         self.launchAtLoginStatus = launchAtLoginStatus
         self.launchAtLoginError = launchAtLoginError
+        self.settingsCloseToken = settingsCloseToken
         self.onSelectAutoSaveFolder = onSelectAutoSaveFolder
         self.onExportPalette = onExportPalette
         self.onImportPalette = onImportPalette
@@ -135,11 +138,8 @@ public struct SettingsView: View {
                 stopHotkeyRecording()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
-            if let window = notification.object as? NSWindow,
-               window.title == "SuperCapture Settings" {
-                stopHotkeyRecording()
-            }
+        .onChange(of: settingsCloseToken) { _, _ in
+            stopHotkeyRecording()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             stopHotkeyRecording()
@@ -187,7 +187,6 @@ public struct SettingsView: View {
                         set: { onToggleLaunchAtLogin($0) }
                     )
                 )
-                .disabled(!launchAtLoginStatus.canToggle)
 
                 if launchAtLoginStatus == .requiresApproval {
                     HStack(spacing: 8) {
@@ -199,12 +198,6 @@ public struct SettingsView: View {
                         Spacer()
                         Button("Open Login Items…", action: onOpenLoginItemsSettings)
                     }
-                }
-
-                if case let .unavailable(reason) = launchAtLoginStatus {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 if let errorMessage = launchAtLoginError {

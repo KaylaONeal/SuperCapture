@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import Combine
 import SuperCaptureCore
 import SwiftUI
@@ -209,11 +208,11 @@ public struct HotkeyRecorderControl: View {
 
     private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> CarbonModifierFlags {
         var result: CarbonModifierFlags = []
-        if flags.contains(.command) { result.insert(CarbonModifierFlags(rawValue: UInt32(cmdKey))) }
-        if flags.contains(.shift) { result.insert(CarbonModifierFlags(rawValue: UInt32(shiftKey))) }
-        if flags.contains(.option) { result.insert(CarbonModifierFlags(rawValue: UInt32(optionKey))) }
-        if flags.contains(.control) { result.insert(CarbonModifierFlags(rawValue: UInt32(controlKey))) }
-        return result.intersection(.supportedMask)
+        if flags.contains(.command) { result.insert(.command) }
+        if flags.contains(.shift) { result.insert(.shift) }
+        if flags.contains(.option) { result.insert(.option) }
+        if flags.contains(.control) { result.insert(.control) }
+        return result
     }
 
     private static func canonicalDisplayLabel(for binding: KeyCombo) -> String {
