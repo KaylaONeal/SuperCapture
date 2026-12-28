@@ -70,12 +70,18 @@ private struct TextDraftState: Equatable {
 private struct CanvasViewportMetrics {
     let renderedViewSize: CGSize
     let displayScale: CGFloat
-    let shadowPadding: Double
+    let contentOffsetX: Double
+    let contentOffsetY: Double
     let cropOrigin: DisplayPoint
 
-    static func compute(containerSize: CGSize, document: AnnotationDocument, renderedImage: CGImage?) -> CanvasViewportMetrics {
+    static func compute(containerSize: CGSize, document: AnnotationDocument, renderedImage: CGImage?, zoomMultiplier: Double = 1.0) -> CanvasViewportMetrics {
         let scale = document.scaleFactor.rawValue
-        let pad = document.presentation.shadow.isEnabled ? document.presentation.shadow.padding : 0
+        let shadowPad = document.presentation.shadow.isEnabled ? document.presentation.shadow.padding : 0
+        let backdrop = document.presentation.backdrop
+        let backdropPad = backdrop.isEnabled ? backdrop.padding : 0
+        let chromeTop = (backdrop.isEnabled && backdrop.showWindowChrome) ? 28.0 : 0
+        let offsetX = shadowPad + backdropPad
+        let offsetY = shadowPad + backdropPad + chromeTop
         let cropOrigin: DisplayPoint
         let contentLogical: DisplaySize
         if let crop = document.presentation.cropRect {
@@ -92,20 +98,21 @@ private struct CanvasViewportMetrics {
             totalLogicalWidth = max(1, Double(renderedImage.width) / scale)
             totalLogicalHeight = max(1, Double(renderedImage.height) / scale)
         } else {
-            totalLogicalWidth = max(1, contentLogical.width + pad * 2)
-            totalLogicalHeight = max(1, contentLogical.height + pad * 2)
+            totalLogicalWidth = max(1, contentLogical.width + offsetX * 2)
+            totalLogicalHeight = max(1, contentLogical.height + (shadowPad + backdropPad) * 2 + chromeTop)
         }
 
         let availW = max(120, containerSize.width - 48)
         let availH = max(120, containerSize.height - 48)
-        let fitScale = min(1.0, min(availW / totalLogicalWidth, availH / totalLogicalHeight))
+        let fitScale = min(1.0, min(availW / totalLogicalWidth, availH / totalLogicalHeight)) * max(0.5, min(zoomMultiplier, 4.0))
         let viewW = CGFloat(totalLogicalWidth * fitScale)
         let viewH = CGFloat(totalLogicalHeight * fitScale)
 
         return CanvasViewportMetrics(
             renderedViewSize: CGSize(width: viewW, height: viewH),
             displayScale: CGFloat(fitScale),
-            shadowPadding: pad,
+            contentOffsetX: offsetX,
+            contentOffsetY: offsetY,
             cropOrigin: cropOrigin
         )
     }
@@ -113,15 +120,15 @@ private struct CanvasViewportMetrics {
     func toDocumentPoint(_ viewPoint: CGPoint) -> DisplayPoint {
         let invScale = Double(max(displayScale, 0.0001))
         return DisplayPoint(
-            x: Double(viewPoint.x) / invScale - shadowPadding + cropOrigin.x,
-            y: Double(viewPoint.y) / invScale - shadowPadding + cropOrigin.y
+            x: Double(viewPoint.x) / invScale - contentOffsetX + cropOrigin.x,
+            y: Double(viewPoint.y) / invScale - contentOffsetY + cropOrigin.y
         )
     }
 
     func toViewPoint(_ docPoint: DisplayPoint) -> CGPoint {
         CGPoint(
-            x: CGFloat(docPoint.x - cropOrigin.x + shadowPadding) * displayScale,
-            y: CGFloat(docPoint.y - cropOrigin.y + shadowPadding) * displayScale
+            x: CGFloat(docPoint.x - cropOrigin.x + contentOffsetX) * displayScale,
+            y: CGFloat(docPoint.y - cropOrigin.y + contentOffsetY) * displayScale
         )
     }
 
@@ -164,6 +171,7 @@ private struct ToolDescriptor: Identifiable {
         ToolDescriptor(tool: .marker, symbol: "highlighter", label: "Highlighter Marker", key: "H"),
         ToolDescriptor(tool: .mosaic, symbol: "checkerboard.rectangle", label: "Mosaic Redact", key: "M"),
         ToolDescriptor(tool: .blur, symbol: "aqi.medium", label: "Gaussian Blur", key: "B"),
+        ToolDescriptor(tool: .spotlight, symbol: "flashlight.on.fill", label: "Spotlight Focus", key: "F"),
         ToolDescriptor(tool: .text, symbol: "textformat", label: "Text", key: "T"),
         ToolDescriptor(tool: .counter, symbol: "1.circle", label: "Step Counter", key: "N"),
         ToolDescriptor(tool: .magnify, symbol: "plus.magnifyingglass", label: "Magnify Loupe", key: "G"),
@@ -201,6 +209,7 @@ public struct AnnotationStudioView: View {
     public let actions: AnnotationActions
 
     private let renderer: CanvasRenderer
+    private let visionAnalyzer: VisionAnalyzer
     private let studioInstanceID = UUID()
 
     @State private var editor: DocumentEditor
@@ -230,6 +239,12 @@ public struct AnnotationStudioView: View {
     @State private var shareAnchorBox = WeakNSViewBox()
     @State private var lastTapTime: Date = .distantPast
     @State private var lastTapPoint: DisplayPoint = .zero
+    @State private var canvasZoom: Double = 1.0
+    @State private var isAutoRedacting: Bool = false
+    @State private var autoRedactBadge: String?
+    @State private var previewOpacityNodeID: UUID?
+    @State private var previewOpacityValue: Double?
+    @State private var previewCornerRadius: Double?
     @FocusState private var isTextEditorFocused: Bool
 
     private static let titlebarTrafficLightInset: CGFloat = 70
@@ -250,6 +265,7 @@ public struct AnnotationStudioView: View {
         self.sendToAppBundleIDs = sendToAppBundleIDs
         self.actions = actions
         self.renderer = CanvasRenderer()
+        self.visionAnalyzer = VisionAnalyzer()
         self._editor = State(initialValue: DocumentEditor(document: initialDocument))
         self._activeTool = State(initialValue: initialTool)
     }
@@ -262,7 +278,8 @@ public struct AnnotationStudioView: View {
         palette: Binding<ColorPalette>,
         sendToAppBundleIDs: [String],
         actions: AnnotationActions,
-        renderer: CanvasRenderer
+        renderer: CanvasRenderer,
+        visionAnalyzer: VisionAnalyzer = VisionAnalyzer()
     ) {
         self.baseImage = baseImage
         self.initialDocument = initialDocument
@@ -271,6 +288,7 @@ public struct AnnotationStudioView: View {
         self.sendToAppBundleIDs = sendToAppBundleIDs
         self.actions = actions
         self.renderer = renderer
+        self.visionAnalyzer = visionAnalyzer
         self._editor = State(initialValue: DocumentEditor(document: initialDocument))
         self._activeTool = State(initialValue: initialTool)
     }
@@ -317,6 +335,10 @@ public struct AnnotationStudioView: View {
             }
         }
         .onKeyPress(.escape) {
+            if let inputClient = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
+               inputClient.hasMarkedText() {
+                return .ignored
+            }
             if textDraft != nil {
                 textDraft = nil
                 return .handled
@@ -357,6 +379,23 @@ public struct AnnotationStudioView: View {
             activeTool = matched.tool
             return .handled
         }
+        .onKeyPress(characters: CharacterSet(charactersIn: "+=-0")) { press in
+            guard textDraft == nil, press.modifiers == .command else { return .ignored }
+            switch press.characters {
+            case "+", "=":
+                canvasZoom = min(4.0, (canvasZoom + 0.25).roundedToQuarter())
+                return .handled
+            case "-":
+                canvasZoom = max(0.5, (canvasZoom - 0.25).roundedToQuarter())
+                return .handled
+            case "0":
+                canvasZoom = 1.0
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .environment(\.colorScheme, .dark)
     }
 
     private var darkroomBackdrop: some View {
@@ -401,6 +440,27 @@ public struct AnnotationStudioView: View {
                     )
                     .fixedSize(horizontal: true, vertical: false)
                 }
+
+                if let autoRedactBadge {
+                    StudioStatusPill(autoRedactBadge, icon: "wand.and.stars", tint: StudioTheme.emerald)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if abs(canvasZoom - 1.0) > 0.01 {
+                    Button {
+                        canvasZoom = 1.0
+                    } label: {
+                        Text("\(Int((canvasZoom * 100).rounded()))%")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.86))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset Canvas Zoom (⌘0)")
+                }
             }
 
             Spacer(minLength: 12)
@@ -414,7 +474,7 @@ public struct AnnotationStudioView: View {
                 ) {
                     performUndo()
                 }
-                .keyboardShortcut("z", modifiers: .command)
+                .studioKeyboardShortcut("z", modifiers: .command, enabled: textDraft == nil)
 
                 StudioDarkroomIconButton(
                     symbol: "arrow.uturn.forward",
@@ -424,7 +484,18 @@ public struct AnnotationStudioView: View {
                 ) {
                     performRedo()
                 }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .studioKeyboardShortcut("z", modifiers: [.command, .shift], enabled: textDraft == nil)
+
+                StudioDarkroomIconButton(
+                    symbol: "wand.and.stars",
+                    help: "Smart Auto-Redact PII & Keys",
+                    isActive: isAutoRedacting,
+                    isDisabled: isAutoRedacting || (baseImage == nil && editor.document.nodes.isEmpty),
+                    activeTint: StudioTheme.amber,
+                    size: 26
+                ) {
+                    runSmartAutoRedact()
+                }
 
                 StudioDarkroomIconButton(
                     symbol: "clock.arrow.circlepath",
@@ -441,8 +512,8 @@ public struct AnnotationStudioView: View {
 
                 StudioDarkroomIconButton(
                     symbol: "square.on.square",
-                    help: "Export Frame Chrome (Corner Radius, Shadow, Border)",
-                    isActive: showExportChrome,
+                    help: "Beautifier & Export Frame (Backdrop, Corner Radius, Shadow, Border)",
+                    isActive: showExportChrome || editor.document.presentation.backdrop.isEnabled,
                     activeTint: StudioTheme.cobalt,
                     size: 26
                 ) {
@@ -462,7 +533,8 @@ public struct AnnotationStudioView: View {
                 }
 
                 Button {
-                    actions.onPin(editor.document, renderExportImage())
+                    let doc = prepareDocumentForAction()
+                    actions.onPin(doc, baseImage)
                 } label: {
                     HStack(spacing: 4.5) {
                         Image(systemName: "pin.fill")
@@ -478,36 +550,41 @@ public struct AnnotationStudioView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
-                .keyboardShortcut("p", modifiers: .command)
+                .studioKeyboardShortcut("p", modifiers: .command, enabled: textDraft == nil)
                 .help("Pin Floating Reference (⌘P)")
 
                 actionPillButton(symbol: "doc.on.doc", label: "Copy", help: "Copy Image (⌘C)") {
-                    actions.onCopy(editor.document, renderExportImage())
+                    let doc = prepareDocumentForAction()
+                    actions.onCopy(doc, baseImage)
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .keyboardShortcut("c", modifiers: .command)
+                .studioKeyboardShortcut("c", modifiers: .command, enabled: textDraft == nil)
 
                 StudioDarkroomIconButton(symbol: "square.and.arrow.down", help: "Save As… (⌘S)", size: 26) {
-                    actions.onSave(editor.document, renderExportImage())
+                    let doc = prepareDocumentForAction()
+                    actions.onSave(doc, baseImage)
                 }
-                .keyboardShortcut("s", modifiers: .command)
+                .studioKeyboardShortcut("s", modifiers: .command, enabled: textDraft == nil)
 
                 StudioDarkroomIconButton(symbol: "square.and.arrow.up", help: "Share…", size: 26) {
                     let anchor = shareAnchorBox.view ?? NSApp.keyWindow?.contentView ?? NSView()
-                    actions.onShare(editor.document, renderExportImage(), anchor)
+                    let doc = prepareDocumentForAction()
+                    actions.onShare(doc, baseImage, anchor)
                 }
                 .background(ShareAnchorRepresentable(box: shareAnchorBox))
 
                 Menu {
                     Button {
-                        actions.onCopyAsFile(editor.document, renderExportImage())
+                        let doc = prepareDocumentForAction()
+                        actions.onCopyAsFile(doc, baseImage)
                     } label: {
                         Label("Copy as File", systemImage: "doc.badge.plus")
                     }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .studioKeyboardShortcut("c", modifiers: [.command, .shift], enabled: textDraft == nil)
 
                     Button {
-                        actions.onQuickSave(editor.document, renderExportImage())
+                        let doc = prepareDocumentForAction()
+                        actions.onQuickSave(doc, baseImage)
                     } label: {
                         Label("Quick Save to Default Folder", systemImage: "bolt.circle")
                     }
@@ -516,7 +593,8 @@ public struct AnnotationStudioView: View {
                         Menu {
                             ForEach(sendToAppBundleIDs, id: \.self) { bundleID in
                                 Button(appDisplayName(for: bundleID)) {
-                                    actions.onSendToApp(editor.document, renderExportImage(), bundleID)
+                                    let doc = prepareDocumentForAction()
+                                    actions.onSendToApp(doc, baseImage, bundleID)
                                 }
                             }
                         } label: {
@@ -527,13 +605,15 @@ public struct AnnotationStudioView: View {
                     Divider()
 
                     Button {
-                        actions.onExtractOCR(editor.document, renderExportImage())
+                        let doc = prepareDocumentForAction()
+                        actions.onExtractOCR(doc, baseImage)
                     } label: {
                         Label("Extract Text (OCR)", systemImage: "text.viewfinder")
                     }
 
                     Button {
-                        actions.onDecodeQR(editor.document, renderExportImage())
+                        let doc = prepareDocumentForAction()
+                        actions.onDecodeQR(doc, baseImage)
                     } label: {
                         Label("Decode QR / Barcode", systemImage: "qrcode.viewfinder")
                     }
@@ -589,12 +669,17 @@ public struct AnnotationStudioView: View {
             let metrics = CanvasViewportMetrics.compute(
                 containerSize: geo.size,
                 document: editor.document,
-                renderedImage: renderedImage
+                renderedImage: renderedImage,
+                zoomMultiplier: canvasZoom
             )
+            let stageOrigin = CGPoint(
+                x: max(0, (geo.size.width - metrics.renderedViewSize.width) / 2),
+                y: max(0, (geo.size.height - metrics.renderedViewSize.height) / 2)
+            )
+            let stageCornerRadius = max(4, CGFloat(editor.document.presentation.cornerRadius) * metrics.displayScale)
 
             ZStack {
-                let stageCornerRadius = max(4, CGFloat(editor.document.presentation.cornerRadius) * metrics.displayScale)
-                ZStack(alignment: .topLeading) {
+                let artwork = ZStack(alignment: .topLeading) {
                     if let renderedImage {
                         Image(decorative: renderedImage, scale: CGFloat(editor.document.scaleFactor.rawValue))
                             .interpolation(.high)
@@ -619,12 +704,8 @@ public struct AnnotationStudioView: View {
                             session: collaborationSession,
                             metrics: metrics
                         )
-                        .frame(width: metrics.renderedViewSize.width, height: metrics.renderedViewSize.height)
+                        .frame(width: metrics.renderedViewSize.width, height: metrics.renderedViewSize.height, alignment: .topLeading)
                         .allowsHitTesting(false)
-                    }
-
-                    if let draft = textDraft {
-                        inlineTextPopover(draft: draft, metrics: metrics)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: stageCornerRadius, style: .continuous))
@@ -633,6 +714,29 @@ public struct AnnotationStudioView: View {
                         .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
                 )
                 .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+
+                if canvasZoom > 1.01 {
+                    ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                        artwork
+                            .padding(24)
+                            .frame(
+                                minWidth: geo.size.width,
+                                minHeight: geo.size.height,
+                                alignment: .center
+                            )
+                    }
+                } else {
+                    artwork
+                }
+
+                if let draft = textDraft {
+                    inlineTextPopover(
+                        draft: draft,
+                        metrics: metrics,
+                        stageOrigin: stageOrigin,
+                        containerSize: geo.size
+                    )
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -767,12 +871,18 @@ public struct AnnotationStudioView: View {
         }
     }
 
-    private func inlineTextPopover(draft: TextDraftState, metrics: CanvasViewportMetrics) -> some View {
-        let anchor = metrics.toViewPoint(draft.origin)
+    private func inlineTextPopover(
+        draft: TextDraftState,
+        metrics: CanvasViewportMetrics,
+        stageOrigin: CGPoint,
+        containerSize: CGSize
+    ) -> some View {
+        let localAnchor = metrics.toViewPoint(draft.origin)
+        let anchor = CGPoint(x: stageOrigin.x + localAnchor.x, y: stageOrigin.y + localAnchor.y)
         let cardWidth: CGFloat = 290
         let cardHeight: CGFloat = 196
-        let posX = min(max(anchor.x + cardWidth / 2, cardWidth / 2 + 8), max(cardWidth / 2 + 8, metrics.renderedViewSize.width - cardWidth / 2 - 8))
-        let posY = min(max(anchor.y + cardHeight / 2 + 12, cardHeight / 2 + 8), max(cardHeight / 2 + 8, metrics.renderedViewSize.height - cardHeight / 2 - 8))
+        let posX = min(max(anchor.x + cardWidth / 2, cardWidth / 2 + 8), max(cardWidth / 2 + 8, containerSize.width - cardWidth / 2 - 8))
+        let posY = min(max(anchor.y + cardHeight / 2 + 12, cardHeight / 2 + 8), max(cardHeight / 2 + 8, containerSize.height - cardHeight / 2 - 8))
 
         let bgSwatches: [ManagedColor] = [.studioObsidian, .studioAlabaster, .studioCobalt, .studioAmber, .studioCrimson, .studioEmerald]
 
@@ -782,6 +892,7 @@ public struct AnnotationStudioView: View {
                 set: { textDraft?.content = $0 }
             ))
             .font(.system(size: 13, weight: draft.isBold ? .semibold : .regular))
+            .foregroundStyle(.white)
             .scrollContentBackground(.hidden)
             .padding(6)
             .frame(height: 62)
@@ -1070,23 +1181,37 @@ public struct AnnotationStudioView: View {
             }
 
             HStack(spacing: 6) {
+                let displayedOpacity = (previewOpacityNodeID == singleNode.id ? previewOpacityValue : nil) ?? singleNode.opacity
                 Text("Opacity")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.7))
                 Slider(
                     value: Binding(
-                        get: { singleNode.opacity },
+                        get: { displayedOpacity },
                         set: { value in
                             stopReplay()
-                            mutateLocalDocument { _ = $0.setOpacity(id: singleNode.id, opacity: value) }
+                            previewOpacityNodeID = singleNode.id
+                            previewOpacityValue = value
+                            refreshCanvas()
                         }
                     ),
                     in: 0.05...1.0,
-                    step: 0.05
+                    step: 0.05,
+                    onEditingChanged: { editing in
+                        if !editing, previewOpacityNodeID == singleNode.id, let committed = previewOpacityValue {
+                            previewOpacityNodeID = nil
+                            previewOpacityValue = nil
+                            if abs(committed - singleNode.opacity) > 0.001 {
+                                mutateLocalDocument { _ = $0.setOpacity(id: singleNode.id, opacity: committed) }
+                            } else {
+                                refreshCanvas()
+                            }
+                        }
+                    }
                 )
                 .controlSize(.mini)
                 .frame(width: 74)
-                Text("\(Int((singleNode.opacity * 100).rounded()))%")
+                Text("\(Int((displayedOpacity * 100).rounded()))%")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.88))
@@ -1159,7 +1284,7 @@ public struct AnnotationStudioView: View {
 
     @ViewBuilder
     private var toolSpecificControls: some View {
-        if activeTool != .text && activeTool != .magnify {
+        if activeTool != .text && activeTool != .magnify && activeTool != .spotlight {
             penSizePresetStrip
         }
 
@@ -1192,7 +1317,9 @@ public struct AnnotationStudioView: View {
         }
 
         if activeTool.supportsEllipseBrushShape {
-            hudDivider
+            if activeTool != .spotlight {
+                hudDivider
+            }
             brushShapeStrip
         }
 
@@ -1389,9 +1516,10 @@ public struct AnnotationStudioView: View {
     }
 
     private var brushShapeStrip: some View {
-        HStack(spacing: 4) {
-            ForEach(RegionBrushShape.allCases, id: \.self) { shape in
-                let isSelected = brushShape == shape
+        let shapes: [RegionBrushShape] = activeTool == .spotlight ? [.rectangle, .ellipse] : RegionBrushShape.allCases
+        return HStack(spacing: 4) {
+            ForEach(shapes, id: \.self) { shape in
+                let isSelected = (activeTool == .spotlight && brushShape == .freehand) ? (shape == .rectangle) : (brushShape == shape)
                 Button {
                     brushShape = shape
                 } label: {
@@ -1416,22 +1544,34 @@ public struct AnnotationStudioView: View {
 
     private var exportChromeControls: some View {
         let presentation = editor.document.presentation
+        let displayedRadius = previewCornerRadius ?? presentation.cornerRadius
         return HStack(spacing: 8) {
             HStack(spacing: 5) {
-                Text("Radius \(Int(presentation.cornerRadius))")
+                Text("Radius \(Int(displayedRadius))")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.84))
                 Slider(
                     value: Binding(
-                        get: { editor.document.presentation.cornerRadius },
+                        get: { displayedRadius },
                         set: { value in
                             stopReplay()
-                            mutateLocalDocument { _ = $0.updatePresentation { $0.cornerRadius = value } }
+                            previewCornerRadius = value
+                            refreshCanvas()
                         }
                     ),
                     in: 0...32,
-                    step: 2
+                    step: 2,
+                    onEditingChanged: { editing in
+                        if !editing, let committed = previewCornerRadius {
+                            previewCornerRadius = nil
+                            if abs(committed - editor.document.presentation.cornerRadius) > 0.001 {
+                                mutateLocalDocument { _ = $0.updatePresentation { $0.cornerRadius = committed } }
+                            } else {
+                                refreshCanvas()
+                            }
+                        }
+                    }
                 )
                 .controlSize(.mini)
                 .frame(width: 72)
@@ -1452,6 +1592,77 @@ public struct AnnotationStudioView: View {
                 stopReplay()
                 mutateLocalDocument { _ = $0.updatePresentation { $0.border.isEnabled.toggle() } }
             }
+
+            hudDivider
+
+            Menu {
+                Button {
+                    stopReplay()
+                    mutateLocalDocument { editor in
+                        _ = editor.updatePresentation { $0.backdrop.isEnabled = false }
+                    }
+                } label: {
+                    HStack {
+                        Text("None")
+                        if !presentation.backdrop.isEnabled {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                Divider()
+                ForEach(BackdropPreset.allCases, id: \.self) { preset in
+                    Button {
+                        stopReplay()
+                        mutateLocalDocument { editor in
+                            _ = editor.updatePresentation { pres in
+                                pres.backdrop.isEnabled = true
+                                pres.backdrop.preset = preset
+                                if pres.cornerRadius < 8 { pres.cornerRadius = 12 }
+                                pres.shadow.isEnabled = true
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(preset.displayName)
+                            if presentation.backdrop.isEnabled && presentation.backdrop.preset == preset {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                if presentation.backdrop.isEnabled {
+                    Divider()
+                    Button {
+                        stopReplay()
+                        mutateLocalDocument { editor in
+                            _ = editor.updatePresentation { $0.backdrop.showWindowChrome.toggle() }
+                        }
+                    } label: {
+                        Label(
+                            presentation.backdrop.showWindowChrome ? "Hide Window Chrome" : "Show Window Chrome",
+                            systemImage: "macwindow"
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(presentation.backdrop.isEnabled ? presentation.backdrop.preset.displayName : "Backdrop")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(presentation.backdrop.isEnabled ? .white : .white.opacity(0.82))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(presentation.backdrop.isEnabled ? StudioTheme.cobalt : Color.white.opacity(0.08))
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Add Gradient Backdrop & macOS Window Frame")
 
             chromeTogglePill(
                 label: "Mono",
@@ -1699,7 +1910,7 @@ public struct AnnotationStudioView: View {
                 }
                 return
 
-            case .rectangle, .roundedRectangle, .ellipse, .line, .arrow, .magnify:
+            case .rectangle, .roundedRectangle, .ellipse, .line, .arrow, .magnify, .spotlight:
                 let startDoc = metrics.toDocumentPoint(value.startLocation)
                 gestureState = .drawingShape(start: startDoc, current: docPoint)
                 if !isDeferredFilterTool(activeTool) {
@@ -1770,6 +1981,8 @@ public struct AnnotationStudioView: View {
         case .text:
             if textDraft != nil {
                 commitTextDraft()
+                gestureState = .idle
+                return
             }
             openNewTextEditor(at: docPoint)
             gestureState = .idle
@@ -1916,7 +2129,7 @@ public struct AnnotationStudioView: View {
 
     private func toolUsesColor(_ tool: AnnotationToolKind) -> Bool {
         switch tool {
-        case .select, .freeSelect, .mosaic, .blur, .eraser:
+        case .select, .freeSelect, .mosaic, .blur, .spotlight, .eraser:
             false
         default:
             true
@@ -1971,6 +2184,9 @@ public struct AnnotationStudioView: View {
         case .blur:
             let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
             return AnnotationNode(geometry: .blur(region: region, radius: max(4.0, activeStrokeWidth * 1.1)))
+        case .spotlight:
+            let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
+            return AnnotationNode(geometry: .spotlight(region: region, dimOpacity: 0.56))
         case .eraser:
             let region: MaskedRegionGeometry = brushShape == .ellipse ? .ellipse(rect) : .rectangle(rect)
             return AnnotationNode(geometry: .eraser(region: region))
@@ -2002,6 +2218,13 @@ public struct AnnotationStudioView: View {
 
     private func makePreviewDocument() -> AnnotationDocument {
         var doc = editor.document
+        if let previewCornerRadius {
+            doc.presentation.cornerRadius = previewCornerRadius
+        }
+        if let previewOpacityNodeID, let previewOpacityValue,
+           let idx = doc.nodes.firstIndex(where: { $0.id == previewOpacityNodeID }) {
+            doc.nodes[idx].opacity = previewOpacityValue
+        }
         let nextZ = (doc.nodes.map(\.zIndex).max() ?? -1) + 1
 
         switch gestureState {
@@ -2153,52 +2376,33 @@ public struct AnnotationStudioView: View {
         guard !selectedNodeIDs.isEmpty else { return }
         stopReplay()
         mutateLocalDocument { editor in
-            for id in selectedNodeIDs {
-                guard var node = editor.document.nodes.first(where: { $0.id == id }) else { continue }
-                node.geometry = recolorGeometry(node.geometry, with: color)
-                _ = editor.updateNode(node)
-            }
+            _ = editor.recolorNodes(ids: selectedNodeIDs, color: color)
         }
     }
 
-    private func recolorGeometry(_ geometry: AnnotationGeometry, with color: ManagedColor) -> AnnotationGeometry {
-        switch geometry {
-        case let .rectangle(rect, radius, style, fill):
-            var next = style
-            next.color = color
-            return .rectangle(rect: rect, cornerRadius: radius, style: next, fillColor: fill != nil ? color.withAlpha(0.2) : nil)
-        case let .ellipse(rect, style, fill):
-            var next = style
-            next.color = color
-            return .ellipse(rect: rect, style: next, fillColor: fill != nil ? color.withAlpha(0.2) : nil)
-        case let .line(start, end, style):
-            var next = style
-            next.color = color
-            return .line(start: start, end: end, style: next)
-        case let .lineStrip(points, style):
-            var next = style
-            next.color = color
-            return .lineStrip(points: points, style: next)
-        case let .arrow(start, end, head, style):
-            var next = style
-            next.color = color
-            return .arrow(start: start, end: end, headStyle: head, style: next)
-        case let .pencil(points, style):
-            var next = style
-            next.color = color
-            return .pencil(points: points, style: next)
-        case let .marker(region, _):
-            return .marker(region: region, color: color)
-        case let .text(origin, content, style, measured):
-            var next = style
-            next.textColor = color
-            return .text(origin: origin, content: content, style: next, measuredSize: measured)
-        case let .counter(center, number, radius, _, _):
-            return .counter(center: center, number: number, radius: radius, fillColor: color, textColor: contrastingTextColor(for: color))
-        case let .magnify(center, radius, zoom, _):
-            return .magnify(center: center, radius: radius, zoomFactor: zoom, borderColor: color)
-        case .mosaic, .blur, .eraser:
-            return geometry
+    private func runSmartAutoRedact() {
+        guard !isAutoRedacting else { return }
+        commitTextDraft()
+        commitPendingLineStripIfNeeded()
+        guard let targetImage = baseImage ?? renderedImage else { return }
+        let logicalSize = editor.document.logicalSize
+        isAutoRedacting = true
+        autoRedactBadge = nil
+        let analyzer = visionAnalyzer
+        Task {
+            let regions = (try? await analyzer.detectSensitiveRegions(in: targetImage)) ?? []
+            isAutoRedacting = false
+            guard !regions.isEmpty else {
+                autoRedactBadge = "No PII found"
+                return
+            }
+            let nodes = SmartRedactor.makeRedactionNodes(from: regions, canvasLogicalSize: logicalSize, style: .mosaic, mosaicBlockSize: 12)
+            mutateLocalDocument { editor in
+                for node in nodes {
+                    _ = editor.addNode(node)
+                }
+            }
+            autoRedactBadge = "Redacted \(nodes.count)"
         }
     }
 
@@ -2269,9 +2473,10 @@ public struct AnnotationStudioView: View {
         renderedImage = try? renderer.render(baseImage: baseImage, document: preview, forExport: false)
     }
 
-    private func renderExportImage() -> CGImage? {
+    private func prepareDocumentForAction() -> AnnotationDocument {
+        commitTextDraft()
         commitPendingLineStripIfNeeded()
-        return (try? renderer.render(baseImage: baseImage, document: editor.document, forExport: true)) ?? renderedImage
+        return editor.document
     }
 
     private func contrastingTextColor(for color: ManagedColor) -> ManagedColor {
@@ -2465,7 +2670,7 @@ private struct WhiteboardShareToolbarButton: View {
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
-        .help("Share Whiteboard with 4-Digit PIN over LAN & Bluetooth")
+        .help("Share Whiteboard with 4-Digit PIN over LAN & Peer-to-Peer Wi-Fi (AWDL)")
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
             WhiteboardSharePopoverView(
                 session: session,
@@ -2528,10 +2733,11 @@ private struct CollaborativeRemoteCursorsLayer: View {
                             .background(tint, in: Capsule())
                             .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                     }
-                    .position(x: viewPoint.x + 28, y: viewPoint.y + 8)
+                    .offset(x: viewPoint.x, y: viewPoint.y)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func cursorColor(hex: String) -> Color {
@@ -2539,5 +2745,31 @@ private struct CollaborativeRemoteCursorsLayer: View {
             return StudioTheme.color(from: managed)
         }
         return StudioTheme.amber
+    }
+}
+
+private struct ConditionalKeyboardShortcutModifier: ViewModifier {
+    let key: KeyEquivalent
+    let modifiers: EventModifiers
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.keyboardShortcut(key, modifiers: modifiers)
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func studioKeyboardShortcut(_ key: KeyEquivalent, modifiers: EventModifiers, enabled: Bool) -> some View {
+        modifier(ConditionalKeyboardShortcutModifier(key: key, modifiers: modifiers, enabled: enabled))
+    }
+}
+
+private extension Double {
+    func roundedToQuarter() -> Double {
+        (self * 4.0).rounded() / 4.0
     }
 }

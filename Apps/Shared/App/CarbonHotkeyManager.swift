@@ -96,13 +96,20 @@ public final class CarbonHotkeyManager: ObservableObject {
         }
 
         for action in HotkeyAction.allCases {
-            guard let combo = plan.toRegister[action] else { continue }
+            guard let combo = plan.toRegister[action]
+                ?? (!isSuspendedForRecording && !plan.isSuspended && failedRegistrations.contains(action) ? desiredHotkeys[action] : nil) else {
+                continue
+            }
+            if registeredRefs[action] != nil {
+                continue
+            }
             let id = allocateHotKeyID()
             var ref: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
+            let safeModifiers = CarbonModifierFlags(rawValue: combo.modifiers).intersection(.supportedMask).rawValue
             let status = RegisterEventHotKey(
                 combo.keyCode,
-                combo.modifiers,
+                safeModifiers,
                 hotKeyID,
                 GetApplicationEventTarget(),
                 0,

@@ -22,6 +22,7 @@ internal struct InlineAnnotationToolDescriptor: Identifiable, Sendable {
         InlineAnnotationToolDescriptor(tool: .marker, symbol: "highlighter", label: "Highlighter Marker", key: "H"),
         InlineAnnotationToolDescriptor(tool: .mosaic, symbol: "checkerboard.rectangle", label: "Mosaic Redact", key: "M"),
         InlineAnnotationToolDescriptor(tool: .blur, symbol: "aqi.medium", label: "Gaussian Blur", key: "B"),
+        InlineAnnotationToolDescriptor(tool: .spotlight, symbol: "flashlight.on.fill", label: "Spotlight", key: "F"),
         InlineAnnotationToolDescriptor(tool: .text, symbol: "textformat", label: "Text", key: "T"),
         InlineAnnotationToolDescriptor(tool: .counter, symbol: "1.circle", label: "Step Counter", key: "N"),
         InlineAnnotationToolDescriptor(tool: .eraser, symbol: "eraser", label: "Eraser", key: "E")
@@ -35,7 +36,7 @@ internal struct InlineAnnotationToolDescriptor: Identifiable, Sendable {
         switch tool {
         case .rectangle, .roundedRectangle, .ellipse, .line, .lineStrip, .arrow, .pencil, .marker, .text, .counter, .magnify:
             true
-        case .select, .freeSelect, .mosaic, .blur, .eraser:
+        case .select, .freeSelect, .mosaic, .blur, .spotlight, .eraser:
             false
         }
     }
@@ -72,59 +73,7 @@ internal struct InlineAnnotationToolDescriptor: Identifiable, Sendable {
     }
 
     static func recolorGeometry(_ geometry: AnnotationGeometry, with color: ManagedColor) -> AnnotationGeometry {
-        switch geometry {
-        case let .rectangle(rect, radius, style, fill):
-            var next = style
-            next.color = color
-            return .rectangle(
-                rect: rect,
-                cornerRadius: radius,
-                style: next,
-                fillColor: fill != nil ? color.withAlpha(min(0.22, color.alpha * 0.25)) : nil
-            )
-        case let .ellipse(rect, style, fill):
-            var next = style
-            next.color = color
-            return .ellipse(
-                rect: rect,
-                style: next,
-                fillColor: fill != nil ? color.withAlpha(min(0.22, color.alpha * 0.25)) : nil
-            )
-        case let .line(start, end, style):
-            var next = style
-            next.color = color
-            return .line(start: start, end: end, style: next)
-        case let .lineStrip(points, style):
-            var next = style
-            next.color = color
-            return .lineStrip(points: points, style: next)
-        case let .arrow(start, end, head, style):
-            var next = style
-            next.color = color
-            return .arrow(start: start, end: end, headStyle: head, style: next)
-        case let .pencil(points, style):
-            var next = style
-            next.color = color
-            return .pencil(points: points, style: next)
-        case let .marker(region, _):
-            return .marker(region: region, color: color)
-        case let .text(origin, content, style, measured):
-            var next = style
-            next.textColor = color
-            return .text(origin: origin, content: content, style: next, measuredSize: measured)
-        case let .counter(center, number, radius, _, _):
-            return .counter(
-                center: center,
-                number: number,
-                radius: radius,
-                fillColor: color,
-                textColor: contrastingTextColor(for: color)
-            )
-        case let .magnify(center, radius, zoom, _):
-            return .magnify(center: center, radius: radius, zoomFactor: zoom, borderColor: color)
-        case .mosaic, .blur, .eraser:
-            return geometry
-        }
+        geometry.recolored(with: color)
     }
 }
 
@@ -254,6 +203,8 @@ internal struct InlineAnnotationStyleState: Equatable, Sendable {
             return AnnotationNode(geometry: .mosaic(region: region, blockSize: max(6.0, activeStrokeWidth * 1.4)))
         case .blur:
             return AnnotationNode(geometry: .blur(region: region, radius: max(4.0, activeStrokeWidth * 1.1)))
+        case .spotlight:
+            return AnnotationNode(geometry: .spotlight(region: region, dimOpacity: 0.56))
         case .eraser:
             return AnnotationNode(geometry: .eraser(region: region))
         default:
@@ -392,6 +343,15 @@ internal struct InlineAnnotationLiveOverlayCanvas: View {
                     path,
                     with: .color(StudioTheme.amber),
                     style: SwiftUI.StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                )
+
+            case .spotlight:
+                let path = styleState.brushShape(for: .spotlight) == .ellipse ? Path(ellipseIn: rect) : Path(rect)
+                context.fill(path, with: .color(Color.white.opacity(0.10)))
+                context.stroke(
+                    path,
+                    with: .color(StudioTheme.amber),
+                    style: SwiftUI.StrokeStyle(lineWidth: 1.75, dash: [6, 4])
                 )
 
             case .eraser:
@@ -604,7 +564,7 @@ internal struct InlineAnnotationLiveOverlayCanvas: View {
 }
 
 internal struct CaptureActionBarSizePreferenceKey: PreferenceKey {
-    static let defaultValue = CGSize(width: 632, height: 36)
+    static let defaultValue = CGSize(width: 716, height: 36)
 
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
         let next = nextValue()
@@ -629,6 +589,7 @@ internal struct CaptureSelectionActionBarView: View {
     nonisolated static let defaultBarSize = CaptureActionBarSizePreferenceKey.defaultValue
 
     private static let allUtilityActions: [(symbol: String, help: String, action: CaptureOverlayCompletionAction)] = [
+        ("macwindow.badge.plus", "Open in Annotation Studio (⌘E)", .annotate(initialTool: nil)),
         ("pin.fill", "Pin to Screen (⌘P)", .pin),
         ("text.viewfinder", "Extract Text / OCR (⌘O)", .ocr),
         ("qrcode.viewfinder", "Decode QR / Barcode", .qr),
@@ -643,12 +604,40 @@ internal struct CaptureSelectionActionBarView: View {
     let activeTool: AnnotationToolKind?
     let canUndo: Bool
     let canRedo: Bool
+    let isAutoRedacting: Bool
     let defaultAction: CaptureOverlayCompletionAction
     let onToggleTool: (AnnotationToolKind) -> Void
+    let onAutoRedact: (() -> Void)?
     let onUndo: () -> Void
     let onRedo: () -> Void
     let onSelectAction: (CaptureOverlayCompletionAction) -> Void
     let onCancel: () -> Void
+
+    init(
+        activeTool: AnnotationToolKind?,
+        canUndo: Bool,
+        canRedo: Bool,
+        isAutoRedacting: Bool = false,
+        defaultAction: CaptureOverlayCompletionAction,
+        onToggleTool: @escaping (AnnotationToolKind) -> Void,
+        onAutoRedact: (() -> Void)? = nil,
+        onUndo: @escaping () -> Void,
+        onRedo: @escaping () -> Void,
+        onSelectAction: @escaping (CaptureOverlayCompletionAction) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.activeTool = activeTool
+        self.canUndo = canUndo
+        self.canRedo = canRedo
+        self.isAutoRedacting = isAutoRedacting
+        self.defaultAction = defaultAction
+        self.onToggleTool = onToggleTool
+        self.onAutoRedact = onAutoRedact
+        self.onUndo = onUndo
+        self.onRedo = onRedo
+        self.onSelectAction = onSelectAction
+        self.onCancel = onCancel
+    }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -663,6 +652,18 @@ internal struct CaptureSelectionActionBarView: View {
                     ) {
                         onToggleTool(item.tool)
                     }
+                }
+
+                if let onAutoRedact {
+                    StudioDarkroomIconButton(
+                        symbol: "wand.and.stars",
+                        help: "Smart Auto-Redact PII & Keys",
+                        isActive: isAutoRedacting,
+                        isDisabled: isAutoRedacting,
+                        activeTint: StudioTheme.amber,
+                        size: 26,
+                        action: onAutoRedact
+                    )
                 }
             }
 
@@ -894,12 +895,14 @@ internal struct CaptureInlineOptionsBarView: View {
 
     @ViewBuilder
     private var drawingToolControls: some View {
-        if activeTool != .text {
+        if activeTool != .text && activeTool != .spotlight {
             sizePresetStrip
         }
 
-        if activeTool == .mosaic || activeTool == .blur || activeTool == .marker || activeTool == .eraser {
-            optionsDivider
+        if activeTool == .mosaic || activeTool == .blur || activeTool == .marker || activeTool == .eraser || activeTool == .spotlight {
+            if activeTool != .spotlight {
+                optionsDivider
+            }
             brushShapeStrip
         }
 
@@ -999,11 +1002,16 @@ internal struct CaptureInlineOptionsBarView: View {
 
     private var brushShapeStrip: some View {
         let currentShape = styleState.brushShape(for: activeTool)
-        let options: [(RegionBrushShape, String, String)] = [
-            (.rectangle, "rectangle", "Rect"),
-            (.ellipse, "circle", "Oval"),
-            (.freehand, "scribble.variable", "Free")
-        ]
+        let options: [(RegionBrushShape, String, String)] = activeTool == .spotlight
+            ? [
+                (.rectangle, "rectangle", "Rect"),
+                (.ellipse, "circle", "Oval")
+            ]
+            : [
+                (.rectangle, "rectangle", "Rect"),
+                (.ellipse, "circle", "Oval"),
+                (.freehand, "scribble.variable", "Free")
+            ]
         return HStack(spacing: 3) {
             ForEach(options, id: \.0) { shape, symbol, label in
                 let isSelected = currentShape == shape
@@ -1309,6 +1317,7 @@ internal struct InlineCaptureTextEditorView: View {
         .frame(width: 268)
         .studioFloatingChrome(cornerRadius: 12, darkroomBacked: true)
         .shadow(color: .black.opacity(0.50), radius: 18, y: 8)
+        .environment(\.colorScheme, .dark)
     }
 
     private func syncStyle() {

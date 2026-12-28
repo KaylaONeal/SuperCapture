@@ -21,7 +21,7 @@ public final class MASCapabilityProvider: DistributionCapabilityProvider {
 
     public func stopHotCornerMonitoring() {}
 
-    public func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) -> String) {}
+    public func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) async -> String) {}
 
     public func stopCLIAutomationServer() {}
 }

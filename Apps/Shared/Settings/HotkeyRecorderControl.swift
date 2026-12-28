@@ -177,6 +177,9 @@ public struct HotkeyRecorderControl: View {
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard isRecording else { return event }
+        if event.window?.firstResponder is NSTextView {
+            return event
+        }
         if event.isARepeat {
             return nil
         }
@@ -239,7 +242,20 @@ public struct HotkeyRecorderControl: View {
 
 @MainActor
 private final class LocalKeyMonitorHolder: ObservableObject {
-    private var monitor: Any?
+    private nonisolated(unsafe) var monitor: Any?
+
+    deinit {
+        if let monitor {
+            nonisolated(unsafe) let captured = monitor
+            if Thread.isMainThread {
+                NSEvent.removeMonitor(captured)
+            } else {
+                DispatchQueue.main.async {
+                    NSEvent.removeMonitor(captured)
+                }
+            }
+        }
+    }
 
     func start(handler: @escaping @MainActor (NSEvent) -> NSEvent?) {
         stop()

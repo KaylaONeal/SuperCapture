@@ -29,14 +29,16 @@ internal extension CaptureOverlayCompletionAction {
 @MainActor
 public final class CaptureOverlayController {
     private let renderer: CanvasRenderer
+    private let visionAnalyzer: VisionAnalyzer
     private var overlayWindow: FullScreenCaptureOverlayWindow?
     private var overlayViewModel: CaptureOverlayViewModel?
     private var keyMonitor: Any?
     private var studioWindow: NSWindow?
     private var studioWindowDelegate: StudioWindowCloseDelegate?
 
-    public init(renderer: CanvasRenderer) {
+    public init(renderer: CanvasRenderer, visionAnalyzer: VisionAnalyzer = VisionAnalyzer()) {
         self.renderer = renderer
+        self.visionAnalyzer = visionAnalyzer
     }
 
     public func beginInteractiveCapture(
@@ -50,7 +52,7 @@ public final class CaptureOverlayController {
         defaultCompletionAction: CaptureOverlayCompletionAction = .copy,
         onPaletteChange: @escaping @MainActor (ColorPalette) -> Void = { _ in },
         onCancel: @escaping @MainActor () -> Void,
-        onCompleteAction: @escaping @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
+        onCompleteAction: @escaping @MainActor (CGImage?, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
     ) {
         closeOverlay()
 
@@ -64,6 +66,7 @@ public final class CaptureOverlayController {
         let viewModel = CaptureOverlayViewModel(
             frame: frame,
             renderer: renderer,
+            visionAnalyzer: visionAnalyzer,
             windows: windows,
             preferences: preferences,
             channel: channel,
@@ -135,6 +138,7 @@ public final class CaptureOverlayController {
         )
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(red: 0.067, green: 0.078, blue: 0.098, alpha: 1.0)
         window.minSize = NSSize(width: 780, height: 500)
@@ -155,7 +159,8 @@ public final class CaptureOverlayController {
             palette: palette,
             sendToAppBundleIDs: sendToAppBundleIDs,
             actions: actions,
-            renderer: renderer
+            renderer: renderer,
+            visionAnalyzer: visionAnalyzer
         )
         let hostingView = NSHostingView(rootView: studioView)
         hostingView.frame = NSRect(origin: .zero, size: contentRect.size)
@@ -196,6 +201,9 @@ public final class CaptureOverlayController {
         viewModel: CaptureOverlayViewModel
     ) -> Bool {
         if panel.firstResponder is NSTextView {
+            if let inputClient = panel.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
+                return false
+            }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if event.keyCode == 53 {
                 if viewModel.textDraft != nil {
@@ -287,6 +295,7 @@ private enum OverlayDragMode: Equatable {
 private final class CaptureOverlayViewModel: ObservableObject {
     let frame: CapturedFrame
     let renderer: CanvasRenderer
+    let visionAnalyzer: VisionAnalyzer
     let windows: [DetectedElementBounds]
     let preferences: AppPreferences
     let channel: DistributionChannel
@@ -294,7 +303,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
     let defaultCompletionAction: CaptureOverlayCompletionAction
     let onPaletteChange: @MainActor (ColorPalette) -> Void
     let onCancel: @MainActor () -> Void
-    let onCompleteAction: @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
+    let onCompleteAction: @MainActor (CGImage?, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
 
     @Published var sessionState: CaptureSessionState
     @Published var magnifierConfig: MagnifierConfig
@@ -311,6 +320,8 @@ private final class CaptureOverlayViewModel: ObservableObject {
     @Published var renderedInlineImage: CGImage?
     @Published private(set) var inlineEditor: DocumentEditor?
     @Published var isShiftPressedDuringDrag: Bool = false
+    @Published var isAutoRedacting: Bool = false
+    @Published var autoRedactStatus: String?
 
     private var croppedBaseImage: CGImage?
     private var lastHierarchyPoint: DisplayPoint?
@@ -323,6 +334,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
     init(
         frame: CapturedFrame,
         renderer: CanvasRenderer,
+        visionAnalyzer: VisionAnalyzer,
         windows: [DetectedElementBounds],
         preferences: AppPreferences,
         channel: DistributionChannel,
@@ -332,10 +344,11 @@ private final class CaptureOverlayViewModel: ObservableObject {
         defaultCompletionAction: CaptureOverlayCompletionAction,
         onPaletteChange: @escaping @MainActor (ColorPalette) -> Void,
         onCancel: @escaping @MainActor () -> Void,
-        onCompleteAction: @escaping @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
+        onCompleteAction: @escaping @MainActor (CGImage?, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
     ) {
         self.frame = frame
         self.renderer = renderer
+        self.visionAnalyzer = visionAnalyzer
         self.windows = windows
         self.preferences = preferences
         self.channel = channel
@@ -451,6 +464,9 @@ private final class CaptureOverlayViewModel: ObservableObject {
     }
 
     var activeTargetBadge: String? {
+        if let autoRedactStatus {
+            return autoRedactStatus
+        }
         if let activeTool = activeAnnotationTool,
            let descriptor = InlineAnnotationToolDescriptor.allTools.first(where: { $0.tool == activeTool }) {
             let count = inlineEditCount
@@ -530,17 +546,36 @@ private final class CaptureOverlayViewModel: ObservableObject {
 
     func applyColorToSelectedNodes(_ color: ManagedColor) {
         guard !selectedNodeIDs.isEmpty, var editor = inlineEditor else { return }
-        var changed = false
-        for id in selectedNodeIDs {
-            guard var node = editor.document.nodes.first(where: { $0.id == id }) else { continue }
-            node.geometry = InlineAnnotationToolDescriptor.recolorGeometry(node.geometry, with: color)
-            if editor.updateNode(node) {
-                changed = true
-            }
-        }
-        if changed {
+        if editor.recolorNodes(ids: selectedNodeIDs, color: color) {
             inlineEditor = editor
             rerenderInlineImage()
+        }
+    }
+
+    func runSmartAutoRedact() {
+        guard !isAutoRedacting, hasLockedManualSelection, !selection.rect.isEmpty else { return }
+        commitTextDraft()
+        ensureInlineEditorReady()
+        guard let base = croppedBaseImage else { return }
+        let logicalSize = inlineEditor?.document.logicalSize ?? selection.rect.size
+        isAutoRedacting = true
+        autoRedactStatus = "Scanning for PII & keys…"
+        let analyzer = visionAnalyzer
+        Task { [weak self] in
+            let regions = (try? await analyzer.detectSensitiveRegions(in: base)) ?? []
+            guard let self else { return }
+            self.isAutoRedacting = false
+            guard !regions.isEmpty, var editor = self.inlineEditor else {
+                self.autoRedactStatus = "No sensitive text found"
+                return
+            }
+            let nodes = SmartRedactor.makeRedactionNodes(from: regions, canvasLogicalSize: logicalSize, style: .mosaic, mosaicBlockSize: 12)
+            for node in nodes {
+                _ = editor.addNode(node)
+            }
+            self.inlineEditor = editor
+            self.autoRedactStatus = "Redacted \(nodes.count) \(nodes.count == 1 ? "item" : "items")"
+            self.rerenderInlineImage()
         }
     }
 
@@ -794,10 +829,15 @@ private final class CaptureOverlayViewModel: ObservableObject {
         let travel = hypot(currentLocal.x - startLocal.x, currentLocal.y - startLocal.y)
         let currentGlobal = localToGlobal(currentLocal)
         let now = Date()
-        let isDoubleClick = now.timeIntervalSince(lastTapTime) < 0.34
+        let isDoubleClick = travel < 4
+            && now.timeIntervalSince(lastTapTime) < 0.34
             && hypot(currentLocal.x - lastTapPoint.x, currentLocal.y - lastTapPoint.y) < 10
-        lastTapTime = now
-        lastTapPoint = currentLocal
+        if travel < 4 {
+            lastTapTime = now
+            lastTapPoint = currentLocal
+        } else {
+            lastTapTime = .distantPast
+        }
 
         let finishedMode = dragMode
         let savedSnapshot = preDragSelectionSnapshot
@@ -942,6 +982,9 @@ private final class CaptureOverlayViewModel: ObservableObject {
                 return false
             }
             switch key {
+            case "e" where !shift:
+                confirmSelection(action: .annotate(initialTool: nil))
+                return true
             case "p" where !shift:
                 confirmSelection(action: .pin)
                 return true
@@ -1138,10 +1181,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
             sourceMetadata: metadata,
             presentation: presentation
         )
-        guard let image = try? renderer.render(baseImage: nil, document: document, forExport: false) else {
-            return
-        }
-        onCompleteAction(image, document, .annotate(initialTool: nil))
+        onCompleteAction(nil, document, .annotate(initialTool: nil))
     }
 
     func confirmSelection(action: CaptureOverlayCompletionAction? = nil) {
@@ -1223,7 +1263,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
                 inlineGestureState = .drawingShape(start: startDoc, current: currentDoc)
             }
 
-        case .rectangle, .ellipse, .arrow:
+        case .rectangle, .ellipse, .arrow, .spotlight:
             inlineGestureState = .drawingShape(start: startDoc, current: currentDoc)
 
         default:
@@ -1784,6 +1824,7 @@ private struct CaptureOverlayCanvasView: View {
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+        .environment(\.colorScheme, .dark)
     }
 
     private func inlineTextEditor(
@@ -1878,9 +1919,13 @@ private struct CaptureOverlayCanvasView: View {
                     activeTool: viewModel.activeAnnotationTool,
                     canUndo: viewModel.canInlineUndo,
                     canRedo: viewModel.canInlineRedo,
+                    isAutoRedacting: viewModel.isAutoRedacting,
                     defaultAction: viewModel.defaultCompletionAction,
                     onToggleTool: { tool in
                         viewModel.toggleAnnotationTool(tool)
+                    },
+                    onAutoRedact: {
+                        viewModel.runSmartAutoRedact()
                     },
                     onUndo: {
                         viewModel.performInlineUndo()

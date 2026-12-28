@@ -52,13 +52,18 @@ final class SuperCaptureAppDelegate: NSObject, NSApplicationDelegate {
         coordinator?.shutdown()
     }
 
-    /// Accessory (`LSUIElement`) apps do not receive a default Edit/Window menu bar,
-    /// which otherwise breaks ⌘C/⌘V/⌘X/⌘A/⌘Z/⌘W inside utility windows and text fields.
+    @objc private func openSettingsFromMainMenu() {
+        coordinator?.openSettingsWindow()
+    }
+
     private func installStandardMainMenu() {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "SuperCapture")
+        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsFromMainMenu), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide SuperCapture", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]

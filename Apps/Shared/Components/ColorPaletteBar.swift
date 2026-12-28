@@ -4,9 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct ScrollWheelMonitorView: NSViewRepresentable {
-    public let onScroll: (CGFloat) -> Void
+    public let onScroll: (CGFloat, Bool) -> Void
 
-    public init(onScroll: @escaping (CGFloat) -> Void) {
+    public init(onScroll: @escaping (CGFloat, Bool) -> Void) {
         self.onScroll = onScroll
     }
 
@@ -22,12 +22,12 @@ public struct ScrollWheelMonitorView: NSViewRepresentable {
 }
 
 public final class ScrollCaptureNSView: NSView {
-    public var onScroll: ((CGFloat) -> Void)?
+    public var onScroll: ((CGFloat, Bool) -> Void)?
 
     public override func scrollWheel(with event: NSEvent) {
         let delta = event.scrollingDeltaY
         if abs(delta) > 0.01 {
-            onScroll?(delta)
+            onScroll?(delta, event.hasPreciseScrollingDeltas)
         } else {
             super.scrollWheel(with: event)
         }
@@ -77,7 +77,6 @@ public struct DraggableColorSwatchStrip: View {
                     : (effectiveDark ? Color.white.opacity(0.28) : Color.black.opacity(0.22))
 
                 ZStack {
-                    // Outer focus/selection ring with guaranteed Light & Dark contrast
                     if isSelected {
                         Circle()
                             .strokeBorder(ringColor, lineWidth: 1.75)
@@ -104,8 +103,13 @@ public struct DraggableColorSwatchStrip: View {
                                 .opacity(swatch.color.alpha < 0.99 ? 1 : 0)
                         )
 
-                    ScrollWheelMonitorView { delta in
-                        let step = delta > 0 ? 0.05 : -0.05
+                    ScrollWheelMonitorView { delta, isPrecise in
+                        let step: Double
+                        if isPrecise {
+                            step = min(max(Double(delta) * 0.006, -0.05), 0.05)
+                        } else {
+                            step = delta > 0 ? 0.05 : -0.05
+                        }
                         palette.adjustSwatchOpacity(id: swatch.id, delta: step)
                         if let updated = palette.swatches.first(where: { $0.id == swatch.id }) {
                             palette.setColor(updated.color, for: activeTool)
@@ -123,8 +127,15 @@ public struct DraggableColorSwatchStrip: View {
                 }
                 .help("\(swatch.name) \(swatch.color.hexString) (\(Int((swatch.color.alpha * 100).rounded()))%) — Scroll to adjust opacity, drag to reorder")
                 .onTapGesture {
-                    palette.setColor(swatch.color, for: activeTool)
-                    onSelectColor(swatch.color)
+                    let chosenColor: ManagedColor
+                    if activeTool == .marker && swatch.color.alpha >= 0.99 {
+                        let preservedAlpha = min(max(palette.color(for: .marker).alpha, 0.25), 0.55)
+                        chosenColor = swatch.color.withAlpha(preservedAlpha)
+                    } else {
+                        chosenColor = swatch.color
+                    }
+                    palette.setColor(chosenColor, for: activeTool)
+                    onSelectColor(chosenColor)
                 }
                 .onDrag {
                     draggedSwatchID = swatch.id

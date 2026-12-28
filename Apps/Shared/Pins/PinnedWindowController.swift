@@ -163,7 +163,7 @@ public final class PinnedWindowController {
         panel.delegate = delegate
 
         panel.onScrollWheel = { [weak self] event in
-            self?.handleScrollWheel(pinID: pin.id, event: event)
+            self?.handleScrollWheel(pinID: pin.id, event: event) ?? false
         }
         panel.onKeyDownEvent = { [weak self] event in
             self?.handleKeyDown(pinID: pin.id, event: event) ?? false
@@ -285,10 +285,10 @@ public final class PinnedWindowController {
         }
     }
 
-    private func handleScrollWheel(pinID: UUID, event: NSEvent) {
-        guard let pin = latestState.pin(id: pinID) else { return }
+    private func handleScrollWheel(pinID: UUID, event: NSEvent) -> Bool {
+        guard let pin = latestState.pin(id: pinID) else { return false }
         let deltaY = Double(event.scrollingDeltaY)
-        guard abs(deltaY) > 0.01 else { return }
+        guard abs(deltaY) > 0.01 else { return false }
 
         if event.modifierFlags.contains(.option) {
             let step: Double
@@ -299,7 +299,11 @@ public final class PinnedWindowController {
             }
             let targets = targetPinIDs(for: pinID)
             callbacks.onAction(.adjustOpacity(ids: targets, delta: step))
-            return
+            return true
+        }
+
+        if case .textCard = pin.content, !event.modifierFlags.contains(.command) {
+            return false
         }
 
         let factor: Double
@@ -315,6 +319,7 @@ public final class PinnedWindowController {
             callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
             callbacks.onAction(.setZoom(id: pinID, zoom: pin.zoom * factor))
         }
+        return true
     }
 
     private func handleUserResize(pinID: UUID, newFrame: NSRect) {
@@ -352,7 +357,16 @@ public final class PinnedWindowController {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
-            callbacks.onCopyImage(pin)
+            switch pin.content {
+            case .image:
+                callbacks.onCopyImage(pin)
+            case let .textCard(text, _):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            case let .colorCard(color, _):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(color.hexString, forType: .string)
+            }
             return true
         }
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
@@ -433,26 +447,28 @@ public final class PinnedWindowController {
         opacityItem.submenu = opacityMenu
         menu.addItem(opacityItem)
 
-        menu.addItem(.separator())
+        if isImagePin {
+            menu.addItem(.separator())
 
-        menu.addItem(makeMenuItem(title: "Rotate 90° Clockwise") { [weak self] in
-            self?.callbacks.onAction(.rotate90(ids: targets, clockwise: true))
-        })
-        menu.addItem(makeMenuItem(title: "Rotate 90° Counter-Clockwise") { [weak self] in
-            self?.callbacks.onAction(.rotate90(ids: targets, clockwise: false))
-        })
+            menu.addItem(makeMenuItem(title: "Rotate 90° Clockwise") { [weak self] in
+                self?.callbacks.onAction(.rotate90(ids: targets, clockwise: true))
+            })
+            menu.addItem(makeMenuItem(title: "Rotate 90° Counter-Clockwise") { [weak self] in
+                self?.callbacks.onAction(.rotate90(ids: targets, clockwise: false))
+            })
 
-        let mirrorH = makeMenuItem(title: "Mirror Horizontal") { [weak self] in
-            self?.callbacks.onAction(.mirrorHorizontal(ids: targets))
+            let mirrorH = makeMenuItem(title: "Mirror Horizontal") { [weak self] in
+                self?.callbacks.onAction(.mirrorHorizontal(ids: targets))
+            }
+            mirrorH.state = pin.mirroredHorizontally ? .on : .off
+            menu.addItem(mirrorH)
+
+            let mirrorV = makeMenuItem(title: "Mirror Vertical") { [weak self] in
+                self?.callbacks.onAction(.mirrorVertical(ids: targets))
+            }
+            mirrorV.state = pin.mirroredVertically ? .on : .off
+            menu.addItem(mirrorV)
         }
-        mirrorH.state = pin.mirroredHorizontally ? .on : .off
-        menu.addItem(mirrorH)
-
-        let mirrorV = makeMenuItem(title: "Mirror Vertical") { [weak self] in
-            self?.callbacks.onAction(.mirrorVertical(ids: targets))
-        }
-        mirrorV.state = pin.mirroredVertically ? .on : .off
-        menu.addItem(mirrorV)
 
         menu.addItem(.separator())
 
@@ -569,64 +585,81 @@ public final class PinnedWindowController {
         soloItem.state = isSolo ? .on : .off
         menu.addItem(soloItem)
 
-        menu.addItem(.separator())
+        if isImagePin {
+            menu.addItem(.separator())
 
-        menu.addItem(makeMenuItem(title: "Re-Edit Annotations") { [weak self] in
-            self?.callbacks.onReEdit(pin)
-        })
-
-        if pin.sourceWindowID != nil {
-            menu.addItem(makeMenuItem(title: "Refresh Source Window") { [weak self] in
-                self?.callbacks.onRefreshWindowPin(pin)
+            menu.addItem(makeMenuItem(title: "Re-Edit Annotations") { [weak self] in
+                self?.callbacks.onReEdit(pin)
             })
-        }
 
-        menu.addItem(.separator())
+            if pin.sourceWindowID != nil {
+                menu.addItem(makeMenuItem(title: "Refresh Source Window") { [weak self] in
+                    self?.callbacks.onRefreshWindowPin(pin)
+                })
+            }
 
-        menu.addItem(makeMenuItem(title: "Copy") { [weak self] in
-            self?.callbacks.onCopyImage(pin)
-        })
-        menu.addItem(makeMenuItem(title: "Copy as File") { [weak self] in
-            self?.callbacks.onCopyAsFile(pin)
-        })
-        menu.addItem(makeMenuItem(title: "Save…") { [weak self] in
-            self?.callbacks.onSave(pin)
-        })
-        menu.addItem(makeMenuItem(title: "Share…") { [weak self, weak anchorView] in
-            guard let self, let anchorView else { return }
-            self.callbacks.onShare(pin, anchorView)
-        })
+            menu.addItem(.separator())
 
-        let sendToMenu = NSMenu()
-        if sendToAppBundleIDs.isEmpty {
-            let emptyItem = NSMenuItem(title: "No Target Apps Configured", action: nil, keyEquivalent: "")
-            emptyItem.isEnabled = false
-            sendToMenu.addItem(emptyItem)
+            menu.addItem(makeMenuItem(title: "Copy Image") { [weak self] in
+                self?.callbacks.onCopyImage(pin)
+            })
+            menu.addItem(makeMenuItem(title: "Copy as File") { [weak self] in
+                self?.callbacks.onCopyAsFile(pin)
+            })
+            menu.addItem(makeMenuItem(title: "Save…") { [weak self] in
+                self?.callbacks.onSave(pin)
+            })
+            menu.addItem(makeMenuItem(title: "Share…") { [weak self, weak anchorView] in
+                guard let self, let anchorView else { return }
+                self.callbacks.onShare(pin, anchorView)
+            })
+
+            let installedApps = sendToAppBundleIDs.filter {
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+            }
+            if !installedApps.isEmpty {
+                let sendToMenu = NSMenu()
+                for bundleID in installedApps {
+                    let appInfo = resolveApplicationDisplay(bundleID: bundleID)
+                    let item = makeMenuItem(title: appInfo.name) { [weak self] in
+                        self?.callbacks.onSendToApp(pin, bundleID)
+                    }
+                    if let icon = appInfo.icon {
+                        icon.size = NSSize(width: 16, height: 16)
+                        item.image = icon
+                    }
+                    sendToMenu.addItem(item)
+                }
+                let sendToItem = NSMenuItem(title: "Send To App", action: nil, keyEquivalent: "")
+                sendToItem.submenu = sendToMenu
+                menu.addItem(sendToItem)
+            }
+
+            menu.addItem(.separator())
+
+            menu.addItem(makeMenuItem(title: "Extract Text (OCR)") { [weak self] in
+                self?.callbacks.onOCR(pin)
+            })
+            menu.addItem(makeMenuItem(title: "Decode QR") { [weak self] in
+                self?.callbacks.onQR(pin)
+            })
         } else {
-            for bundleID in sendToAppBundleIDs {
-                let appInfo = resolveApplicationDisplay(bundleID: bundleID)
-                let item = makeMenuItem(title: appInfo.name) { [weak self] in
-                    self?.callbacks.onSendToApp(pin, bundleID)
-                }
-                if let icon = appInfo.icon {
-                    icon.size = NSSize(width: 16, height: 16)
-                    item.image = icon
-                }
-                sendToMenu.addItem(item)
+            menu.addItem(.separator())
+            switch pin.content {
+            case let .textCard(text, _):
+                menu.addItem(makeMenuItem(title: "Copy Text") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                })
+            case let .colorCard(color, _):
+                menu.addItem(makeMenuItem(title: "Copy Hex (\(color.hexString))") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(color.hexString, forType: .string)
+                })
+            case .image:
+                break
             }
         }
-        let sendToItem = NSMenuItem(title: "Send To App", action: nil, keyEquivalent: "")
-        sendToItem.submenu = sendToMenu
-        menu.addItem(sendToItem)
-
-        menu.addItem(.separator())
-
-        menu.addItem(makeMenuItem(title: "Extract Text (OCR)") { [weak self] in
-            self?.callbacks.onOCR(pin)
-        })
-        menu.addItem(makeMenuItem(title: "Decode QR") { [weak self] in
-            self?.callbacks.onQR(pin)
-        })
 
         menu.addItem(.separator())
 

@@ -7,7 +7,7 @@ struct CLIWirePayload: Codable {
 }
 
 let usageText = """
-SuperCapture Direct CLI (1.0.0)
+SuperCapture Direct CLI (1.1.0)
 
 Usage:
   supercapture capture [options]
@@ -25,6 +25,7 @@ Capture options:
   --pin               Pin the captured image as a floating panel
   --ocr               Extract text via Apple Vision
   --qr                Decode barcodes and QR codes
+  --auto-redact       Auto-redact detected PII and credentials
   --output PATH       Save rendered image directly to PATH
 """
 
@@ -41,7 +42,7 @@ do {
 
 switch command {
 case .version:
-    print("supercapture 1.0.0 (Direct Full Edition)")
+    print("supercapture 1.1.0 (Direct Full Edition)")
     exit(0)
 case .help:
     print(usageText)
@@ -54,6 +55,12 @@ case .capture, .whiteboard, .repeatLastCapture, .openHistory:
         exit(1)
     }
     defer { close(fd) }
+
+    var noSigPipe: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+    var timeout = timeval(tv_sec: 45, tv_usec: 0)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
@@ -74,13 +81,33 @@ case .capture, .whiteboard, .repeatLastCapture, .openHistory:
         fputs("supercapture: failed to encode command\n", stderr)
         exit(1)
     }
-    _ = payload.withUnsafeBytes { bytes in
-        write(fd, bytes.baseAddress, bytes.count)
+    let writeOK = payload.withUnsafeBytes { bytes -> Bool in
+        guard let base = bytes.baseAddress else { return false }
+        var sent = 0
+        while sent < bytes.count {
+            let n = write(fd, base.advanced(by: sent), bytes.count - sent)
+            if n <= 0 { return false }
+            sent += n
+        }
+        return true
     }
+    guard writeOK else {
+        fputs("supercapture: failed to send command to SuperCapture Direct\n", stderr)
+        exit(1)
+    }
+    _ = shutdown(fd, SHUT_WR)
 
-    var reply = [UInt8](repeating: 0, count: 16_384)
-    let count = read(fd, &reply, reply.count)
-    guard count > 0, let text = String(bytes: reply.prefix(count), encoding: .utf8) else {
+    var collected = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while collected.count < 65_536 {
+        let count = read(fd, &buffer, buffer.count)
+        if count > 0 {
+            collected.append(contentsOf: buffer.prefix(count))
+        } else {
+            break
+        }
+    }
+    guard !collected.isEmpty, let text = String(data: collected, encoding: .utf8) else {
         fputs("supercapture: no response received from SuperCapture Direct\n", stderr)
         exit(1)
     }

@@ -148,8 +148,8 @@ public final class WhiteboardCollaborationSession: ObservableObject {
 
         let discoveryMetadata = WhiteboardDiscoveryMetadata(
             roomID: roomID,
-            roomTitle: cleanTitle,
-            hostName: localDisplayName,
+            roomTitle: Self.utf8Capped(cleanTitle, maxBytes: 32, fallback: "Whiteboard"),
+            hostName: Self.utf8Capped(localDisplayName, maxBytes: 32, fallback: "Mac"),
             protocolVersion: WhiteboardProtocolConstants.protocolVersion
         )
         let mcAdvertiser = MCNearbyServiceAdvertiser(
@@ -347,7 +347,28 @@ public final class WhiteboardCollaborationSession: ObservableObject {
 
     public func stopSession() {
         let shouldNotifyGuests = mode.isHosting
-        tearDownTransport(notifyGuestsOfHostEnd: shouldNotifyGuests)
+        let activeSession = session
+        if shouldNotifyGuests, let activeSession, !activeSession.connectedPeers.isEmpty {
+            sendMessage(
+                .sessionEnded(reason: "Host ended the shared whiteboard."),
+                mode: .reliable
+            )
+            advertiser?.stopAdvertisingPeer()
+            advertiser?.delegate = nil
+            advertiser = nil
+            session?.delegate = nil
+            session = nil
+            tearDownTransport(notifyGuestsOfHostEnd: false)
+            lastError = nil
+            statusNotice = nil
+            mode = .idle
+            Task {
+                try? await Task.sleep(for: .milliseconds(80))
+                activeSession.disconnect()
+            }
+            return
+        }
+        tearDownTransport(notifyGuestsOfHostEnd: false)
         lastError = nil
         statusNotice = nil
         mode = .idle
@@ -399,7 +420,16 @@ public final class WhiteboardCollaborationSession: ObservableObject {
         mode sendMode: MCSessionSendDataMode
     ) {
         guard let session else { return }
-        let recipients = peers ?? session.connectedPeers
+        let recipients: [MCPeerID]
+        if let peers {
+            recipients = peers
+        } else if mode.isHosting {
+            recipients = session.connectedPeers
+        } else if let hostMCPeer, session.connectedPeers.contains(hostMCPeer) {
+            recipients = [hostMCPeer]
+        } else {
+            recipients = []
+        }
         guard !recipients.isEmpty else { return }
 
         let envelope = CollaborativeWhiteboardEnvelope(
@@ -426,9 +456,11 @@ public final class WhiteboardCollaborationSession: ObservableObject {
     fileprivate func handleIncomingInvitation(
         from peer: MCPeerID,
         context: Data?,
+        in incomingAdvertiser: MCNearbyServiceAdvertiser,
         invitationHandler: (Bool, MCSession?) -> Void
     ) {
-        guard case .hosting = mode,
+        guard incomingAdvertiser === self.advertiser,
+              case .hosting = mode,
               let session,
               var gate = pinGate else {
             invitationHandler(false, nil)
@@ -567,8 +599,17 @@ public final class WhiteboardCollaborationSession: ObservableObject {
             return
         }
 
+        if mode.isHosting {
+            if let expectedID = remotePeerUUIDs[peer], expectedID != envelope.senderID {
+                return
+            }
+        } else if let hostMCPeer, peer != hostMCPeer {
+            return
+        }
+
         switch envelope.message {
         case let .snapshot(snapshot):
+            guard !mode.isHosting else { return }
             if crdtState == nil {
                 crdtState = CollaborativeWhiteboardState(snapshot: snapshot)
             } else {
@@ -598,6 +639,9 @@ public final class WhiteboardCollaborationSession: ObservableObject {
             relayEnvelope(envelope, excluding: peer, mode: .reliable)
 
         case let .presence(cursor):
+            if mode.isHosting, cursor.peerID != envelope.senderID {
+                return
+            }
             if cursor.point == nil {
                 remoteCursors.removeValue(forKey: cursor.peerID)
             } else {
@@ -608,6 +652,8 @@ public final class WhiteboardCollaborationSession: ObservableObject {
         case let .peerList(peers):
             if !mode.isHosting {
                 connectedPeers = peers
+                let activeIDs = Set(peers.map(\.id))
+                remoteCursors = remoteCursors.filter { activeIDs.contains($0.key) }
             }
 
         case let .sessionEnded(reason):
@@ -620,8 +666,8 @@ public final class WhiteboardCollaborationSession: ObservableObject {
         }
     }
 
-    fileprivate func handleFoundPeer(_ peer: MCPeerID, discoveryInfo: [String: String]?) {
-        guard peer != mcPeerID else { return }
+    fileprivate func handleFoundPeer(_ peer: MCPeerID, discoveryInfo: [String: String]?, in incomingBrowser: MCNearbyServiceBrowser) {
+        guard incomingBrowser === self.browser, peer != mcPeerID else { return }
         guard let metadata = WhiteboardDiscoveryMetadata(discoveryInfo: discoveryInfo),
               metadata.protocolVersion == WhiteboardProtocolConstants.protocolVersion else {
             return
@@ -632,7 +678,8 @@ public final class WhiteboardCollaborationSession: ObservableObject {
         rebuildDiscoveredRooms()
     }
 
-    fileprivate func handleLostPeer(_ peer: MCPeerID) {
+    fileprivate func handleLostPeer(_ peer: MCPeerID, in incomingBrowser: MCNearbyServiceBrowser) {
+        guard incomingBrowser === self.browser else { return }
         let staleRoomIDs = discoveredPeerIDs.compactMap { roomID, storedPeer in
             storedPeer == peer ? roomID : nil
         }
@@ -645,13 +692,15 @@ public final class WhiteboardCollaborationSession: ObservableObject {
         rebuildDiscoveredRooms()
     }
 
-    fileprivate func handleAdvertisingError(_ error: any Error) {
+    fileprivate func handleAdvertisingError(_ error: any Error, in incomingAdvertiser: MCNearbyServiceAdvertiser) {
+        guard incomingAdvertiser === self.advertiser else { return }
         tearDownTransport(notifyGuestsOfHostEnd: false)
         lastError = "Unable to start whiteboard sharing: \(error.localizedDescription)"
         mode = .idle
     }
 
-    fileprivate func handleBrowsingError(_ error: any Error) {
+    fileprivate func handleBrowsingError(_ error: any Error, in incomingBrowser: MCNearbyServiceBrowser) {
+        guard incomingBrowser === self.browser else { return }
         lastError = "Unable to discover nearby whiteboards: \(error.localizedDescription)"
     }
 
@@ -703,20 +752,24 @@ public final class WhiteboardCollaborationSession: ObservableObject {
     }
 
     private static func sanitizedMCPeerDisplayName(_ raw: String) -> String {
+        utf8Capped(raw, maxBytes: 63, fallback: "SuperCapture")
+    }
+
+    private static func utf8Capped(_ raw: String, maxBytes: Int, fallback: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidate = trimmed.isEmpty ? "SuperCapture" : trimmed
-        if candidate.utf8.count <= 63 {
+        let candidate = trimmed.isEmpty ? fallback : trimmed
+        if candidate.utf8.count <= maxBytes {
             return candidate
         }
         var result = ""
         for char in candidate {
             let next = result + String(char)
-            if next.utf8.count > 63 {
+            if next.utf8.count > maxBytes {
                 break
             }
             result = next
         }
-        return result.isEmpty ? "SuperCapture" : result
+        return result.isEmpty ? fallback : result
     }
 
     private static func defaultAccentHex(for peerID: UUID) -> String {
@@ -801,6 +854,7 @@ private final class MultipeerDelegateBridge: NSObject,
         withContext context: Data?,
         invitationHandler: @escaping (Bool, MCSession?) -> Void
     ) {
+        nonisolated(unsafe) let capturedAdvertiser = advertiser
         nonisolated(unsafe) let peer = peerID
         let reply = MultipeerInvitationReply(respond: invitationHandler)
         DispatchQueue.main.async { [weak owner] in
@@ -812,6 +866,7 @@ private final class MultipeerDelegateBridge: NSObject,
                 owner.handleIncomingInvitation(
                     from: peer,
                     context: context,
+                    in: capturedAdvertiser,
                     invitationHandler: reply.respond
                 )
             }
@@ -819,9 +874,10 @@ private final class MultipeerDelegateBridge: NSObject,
     }
 
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: any Error) {
+        nonisolated(unsafe) let capturedAdvertiser = advertiser
         DispatchQueue.main.async { [weak owner] in
             MainActor.assumeIsolated {
-                owner?.handleAdvertisingError(error)
+                owner?.handleAdvertisingError(error, in: capturedAdvertiser)
             }
         }
     }
@@ -831,27 +887,30 @@ private final class MultipeerDelegateBridge: NSObject,
         foundPeer peerID: MCPeerID,
         withDiscoveryInfo info: [String: String]?
     ) {
+        nonisolated(unsafe) let capturedBrowser = browser
         nonisolated(unsafe) let peer = peerID
         DispatchQueue.main.async { [weak owner] in
             MainActor.assumeIsolated {
-                owner?.handleFoundPeer(peer, discoveryInfo: info)
+                owner?.handleFoundPeer(peer, discoveryInfo: info, in: capturedBrowser)
             }
         }
     }
 
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
+        nonisolated(unsafe) let capturedBrowser = browser
         nonisolated(unsafe) let peer = peerID
         DispatchQueue.main.async { [weak owner] in
             MainActor.assumeIsolated {
-                owner?.handleLostPeer(peer)
+                owner?.handleLostPeer(peer, in: capturedBrowser)
             }
         }
     }
 
     func browser(_ browser: MCNearbyServiceBrowser, didNotStartBrowsingForPeers error: any Error) {
+        nonisolated(unsafe) let capturedBrowser = browser
         DispatchQueue.main.async { [weak owner] in
             MainActor.assumeIsolated {
-                owner?.handleBrowsingError(error)
+                owner?.handleBrowsingError(error, in: capturedBrowser)
             }
         }
     }
@@ -895,7 +954,7 @@ public extension WhiteboardCollaborationSession {
                 peerID: guestTwoID,
                 displayName: "Alex",
                 accentHex: "#F59E0B",
-                point: DisplayPoint(x: 760, y: 410),
+                point: DisplayPoint(x: 540, y: 330),
                 activeTool: .text,
                 isDrawing: false
             )

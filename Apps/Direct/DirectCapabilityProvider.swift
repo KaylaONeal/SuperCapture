@@ -17,6 +17,7 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     private var lastTriggerTime: Date = .distantPast
     private var cliServerSocket: Int32 = -1
     private var cliAcceptSource: DispatchSourceRead?
+    private var cliCommandHandlerBox: CLICommandHandlerBox?
 
     public static var cliSocketPath: String {
         "/tmp/supercapture-\(getuid()).sock"
@@ -219,13 +220,20 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
         return CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
     }
 
-    public func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) -> String) {
+    public func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) async -> String) {
+        if cliServerSocket >= 0, let box = cliCommandHandlerBox {
+            box.handler = onCommand
+            return
+        }
         stopCLIAutomationServer()
         let path = Self.cliSocketPath
         unlink(path)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
+
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -245,49 +253,78 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             return
         }
 
+        let handlerBox = CLICommandHandlerBox(handler: onCommand)
+        cliCommandHandlerBox = handlerBox
         cliServerSocket = fd
-        cliAcceptSource = Self.makeAcceptSource(fd: fd, onCommand: onCommand)
+        cliAcceptSource = Self.makeAcceptSource(fd: fd, handlerBox: handlerBox)
+    }
+
+    private nonisolated static func writeAllAndClose(fd: Int32, text: String) {
+        let reply = text.hasSuffix("\n") ? text : text + "\n"
+        let bytes = Array(reply.utf8)
+        bytes.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            var sent = 0
+            while sent < bytes.count {
+                let n = write(fd, base.advanced(by: sent), bytes.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+        close(fd)
     }
 
     private nonisolated static func makeAcceptSource(
         fd: Int32,
-        onCommand: @escaping @MainActor (IncomingCLICommand) -> String
+        handlerBox: CLICommandHandlerBox
     ) -> DispatchSourceRead {
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setCancelHandler {
+            close(fd)
+        }
         source.setEventHandler {
             var clientAddr = sockaddr()
             var clientLen = socklen_t(MemoryLayout<sockaddr>.size)
             let clientFD = accept(fd, &clientAddr, &clientLen)
             guard clientFD >= 0 else { return }
 
-            var peerUID: uid_t = 0
-            var peerGID: gid_t = 0
-            guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid() else {
-                let err = "ERROR: unauthorized peer\n"
-                _ = err.withCString { write(clientFD, $0, strlen($0)) }
-                close(clientFD)
-                return
-            }
+            queue.async {
+                var noSigPipe: Int32 = 1
+                _ = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+                var timeout = timeval(tv_sec: 5, tv_usec: 0)
+                _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                _ = setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-            var buffer = [UInt8](repeating: 0, count: 16_384)
-            let bytesRead = read(clientFD, &buffer, buffer.count)
-            guard bytesRead > 0 else {
-                close(clientFD)
-                return
-            }
-            let payload = Data(buffer.prefix(bytesRead))
-            guard let incoming = try? JSONDecoder().decode(IncomingCLICommand.self, from: payload) else {
-                let err = "ERROR: invalid CLI payload\n"
-                _ = err.withCString { write(clientFD, $0, strlen($0)) }
-                close(clientFD)
-                return
-            }
+                var peerUID: uid_t = 0
+                var peerGID: gid_t = 0
+                guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid() else {
+                    Self.writeAllAndClose(fd: clientFD, text: "ERROR: unauthorized peer")
+                    return
+                }
 
-            Task { @MainActor in
-                let response = onCommand(incoming)
-                let reply = response.hasSuffix("\n") ? response : response + "\n"
-                _ = reply.withCString { write(clientFD, $0, strlen($0)) }
-                close(clientFD)
+                var payload = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while payload.count < 16_384 {
+                    let bytesRead = read(clientFD, &buffer, buffer.count)
+                    if bytesRead > 0 {
+                        payload.append(contentsOf: buffer.prefix(bytesRead))
+                    } else {
+                        break
+                    }
+                }
+                guard !payload.isEmpty,
+                      let incoming = try? JSONDecoder().decode(IncomingCLICommand.self, from: payload) else {
+                    Self.writeAllAndClose(fd: clientFD, text: "ERROR: invalid CLI payload")
+                    return
+                }
+
+                Task {
+                    let response = await MainActor.run { handlerBox.handler }(incoming)
+                    queue.async {
+                        Self.writeAllAndClose(fd: clientFD, text: response)
+                    }
+                }
             }
         }
         source.resume()
@@ -295,12 +332,25 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     }
 
     public func stopCLIAutomationServer() {
-        cliAcceptSource?.cancel()
-        cliAcceptSource = nil
-        guard cliServerSocket >= 0 else { return }
-        close(cliServerSocket)
-        cliServerSocket = -1
+        cliCommandHandlerBox = nil
+        if let source = cliAcceptSource {
+            cliAcceptSource = nil
+            cliServerSocket = -1
+            source.cancel()
+        } else if cliServerSocket >= 0 {
+            close(cliServerSocket)
+            cliServerSocket = -1
+        }
         unlink(Self.cliSocketPath)
+    }
+}
+
+@MainActor
+private final class CLICommandHandlerBox {
+    var handler: @MainActor (IncomingCLICommand) async -> String
+
+    init(handler: @escaping @MainActor (IncomingCLICommand) async -> String) {
+        self.handler = handler
     }
 }
 

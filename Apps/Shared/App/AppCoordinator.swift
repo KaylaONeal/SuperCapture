@@ -3,6 +3,7 @@ import Combine
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 import StoreKit
 import SuperCaptureCore
 import SwiftUI
@@ -45,9 +46,12 @@ public final class AppCoordinator: ObservableObject {
     private var activeOCRGeneration: UInt64 = 0
     private var delayTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
+    private var activeObserver: NSObjectProtocol?
+    private var reEditingPinBackup: PinItem?
 
     private let directLicenseDefaultsKey = "io.github.kaylaoneal.SuperCapture.direct.licenseKey"
     private let firstInstallDateKey = "io.github.kaylaoneal.SuperCapture.installDate"
+    private let lastObservedDateKey = "io.github.kaylaoneal.SuperCapture.lastObservedDate"
 
     public init(capabilityProvider: any DistributionCapabilityProvider) {
         self.capabilityProvider = capabilityProvider
@@ -76,19 +80,27 @@ public final class AppCoordinator: ObservableObject {
             installDate = now
         }
 
+        let now = Date()
+        let savedObserved = UserDefaults.standard.object(forKey: lastObservedDateKey) as? Date
+        let watermark = savedObserved.map { max($0, now) } ?? now
+        UserDefaults.standard.set(watermark, forKey: lastObservedDateKey)
+
         self.entitlementService = StoreKit2EntitlementService(fallbackInstallDate: installDate)
-        self.overlayController = CaptureOverlayController(renderer: renderer)
+        self.overlayController = CaptureOverlayController(renderer: renderer, visionAnalyzer: visionAnalyzer)
         self.whiteboardCollaboration = WhiteboardCollaborationSession()
         self.pinWorkspace = PinWorkspaceState()
 
         let directValid = Self.isValidDirectLicenseKey(UserDefaults.standard.string(forKey: directLicenseDefaultsKey) ?? "")
         let initialSnapshot = EntitlementSnapshot(
             originalPurchaseDate: installDate,
-            directLicenseKeyValid: capabilityProvider.channel == .direct && directValid
+            directLicenseKeyValid: capabilityProvider.channel == .direct && directValid,
+            lastObservedDate: watermark
         )
         self.entitlementState = EntitlementEvaluator.evaluate(snapshot: initialSnapshot)
-        self.entitlementService.onStateChanged = { [weak self] newState in
-            self?.entitlementState = newState
+        if capabilityProvider.channel == .macAppStore {
+            self.entitlementService.onStateChanged = { [weak self] newState in
+                self?.entitlementState = newState
+            }
         }
 
         self.pinnedWindowController = PinnedWindowController(
@@ -100,6 +112,14 @@ public final class AppCoordinator: ObservableObject {
             guard let self else { return }
             self.joinWhiteboardWindow?.close()
             self.openAnnotationStudio(baseImage: nil, document: remoteDoc, preserveActiveCollaboration: true)
+        }
+        self.whiteboardCollaboration.onSessionEnded = { [weak self] reason in
+            self?.hudController.showNotice(
+                reason,
+                symbol: "person.2.slash",
+                tint: StudioTheme.amber,
+                durationSeconds: 2.6
+            )
         }
     }
 
@@ -123,6 +143,16 @@ public final class AppCoordinator: ObservableObject {
             Task {
                 entitlementState = await entitlementService.refreshEntitlements()
             }
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.entitlementState = await self.entitlementService.refreshEntitlements()
+                }
+            }
         }
     }
 
@@ -130,6 +160,11 @@ public final class AppCoordinator: ObservableObject {
         delayTask?.cancel()
         ocrPrewarmTask?.cancel()
         ocrPrewarmTask = nil
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
+        pasteboardService.flushPendingProviders()
         hudController.dismiss()
         hotkeyManager.teardown()
         launchAtLoginController.teardown()
@@ -145,7 +180,7 @@ public final class AppCoordinator: ObservableObject {
     private func setupMenuBar() {
         menuBarController = MenuBarController(
             bindingsProvider: { [weak self] in
-                self?.preferencesStore.preferences.trayMouseBindings ?? TrayMouseBindings()
+                (self?.preferencesStore.preferences.trayMouseBindings ?? TrayMouseBindings()).ensuringMenuReachable
             },
             menuBuilder: { [weak self] in
                 self?.buildStatusMenu() ?? NSMenu()
@@ -161,6 +196,10 @@ public final class AppCoordinator: ObservableObject {
             .dropFirst()
             .sink { [weak self] updated in
                 guard let self else { return }
+                if updated.trayMouseBindings != updated.trayMouseBindings.ensuringMenuReachable {
+                    self.preferencesStore.preferences.trayMouseBindings = updated.trayMouseBindings.ensuringMenuReachable
+                    return
+                }
                 StudioTheme.applyAppearance(updated.appearance)
                 self.reapplyHotkeysAndAutomation()
                 Task {
@@ -187,7 +226,8 @@ public final class AppCoordinator: ObservableObject {
 
         if DistributionPolicy.isSupported(.cliAutomation, in: capabilityProvider.channel) {
             capabilityProvider.startCLIAutomationServer { [weak self] incoming in
-                self?.handleCLICommand(incoming) ?? "ERROR: coordinator unavailable"
+                guard let self else { return "ERROR: coordinator unavailable" }
+                return await self.handleCLICommand(incoming)
             }
         }
     }
@@ -249,6 +289,9 @@ public final class AppCoordinator: ObservableObject {
         addItem("Join Shared Whiteboard…", symbol: "person.2.wave.2", action: #selector(menuJoinSharedWhiteboard))
         menu.addItem(.separator())
         addItem("Pin Groups & Workspace (\(pinWorkspace.pins.count))", symbol: "square.stack.3d.up", action: #selector(menuOpenGroupManager))
+        if pinWorkspace.pins.contains(where: \.isClickThrough) {
+            addItem("Disable Click-Through on All Pins", symbol: "hand.tap", action: #selector(menuDisableAllClickThrough))
+        }
         addItem("Capture History (\(historyEntries.count))", symbol: "clock.arrow.circlepath", hotkeyAction: .openHistory, action: #selector(menuOpenHistory))
 
         menu.addItem(.separator())
@@ -297,6 +340,7 @@ public final class AppCoordinator: ObservableObject {
     @objc private func menuTransparentWhiteboard() { openWhiteboard(transparent: true) }
     @objc private func menuJoinSharedWhiteboard() { openJoinWhiteboardWindow() }
     @objc private func menuOpenGroupManager() { openGroupManagerWindow() }
+    @objc private func menuDisableAllClickThrough() { dispatchPin(.disableAllClickThrough) }
     @objc private func menuOpenHistory() { openHistoryWindow() }
     @objc private func menuOpenSettings() { openSettingsWindow() }
     @objc private func menuOpenPermissions() { openPermissionsWindow() }
@@ -402,7 +446,7 @@ public final class AppCoordinator: ObservableObject {
             do {
                 let frame = try await captureEngine.captureWindow(
                     includeCursor: prefs.autoSave.defaultIncludeCursor,
-                    includeShadow: prefs.autoSave.defaultIncludeShadow
+                    includeShadow: false
                 )
                 let metadata = CaptureSourceMetadata(
                     captureKind: .window,
@@ -448,13 +492,17 @@ public final class AppCoordinator: ObservableObject {
                     let frame = try await captureEngine.captureWindow(
                         windowID: windowID,
                         includeCursor: metadata.includedCursor,
-                        includeShadow: prefs.autoSave.defaultIncludeShadow
+                        includeShadow: false
                     )
                     let doc = AnnotationDocument(
                         logicalSize: frame.logicalRect.size,
                         scaleFactor: frame.scaleFactor,
                         colorGamut: frame.colorGamut,
-                        sourceMetadata: metadata
+                        sourceMetadata: metadata,
+                        presentation: CanvasPresentation(
+                            cornerRadius: prefs.autoSave.defaultCornerRadius,
+                            shadow: ShadowSpec(isEnabled: prefs.autoSave.defaultIncludeShadow)
+                        )
                     )
                     handleCompletedCapture(image: frame.image, document: doc, postAction: .annotate(initialTool: nil))
                 } else {
@@ -480,14 +528,17 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func handleCompletedCapture(
-        image: CGImage,
+        image: CGImage?,
         document: AnnotationDocument,
         postAction: CaptureOverlayCompletionAction
     ) {
         lastCaptureMetadata = document.sourceMetadata
-        archiveCaptureToHistory(baseImage: image, document: document)
+        if let image {
+            archiveCaptureToHistory(baseImage: image, document: document)
+        }
 
-        if preferencesStore.preferences.autoSave.autoSaveEnabled {
+        let didAutoSave = preferencesStore.preferences.autoSave.autoSaveEnabled && image != nil
+        if didAutoSave {
             autoSaveDocument(document, baseImage: image)
         }
 
@@ -497,7 +548,7 @@ public final class AppCoordinator: ObservableObject {
         case .pin:
             pinDocument(document, baseImage: image)
         case .copy:
-            if copyRendered(document: document, baseImage: image, asFile: false) {
+            if copyRendered(document: document, baseImage: image, asFile: false, skipQuickAutoSave: didAutoSave) {
                 hudController.showNotice(
                     "Copied to clipboard",
                     symbol: "checkmark.circle.fill",
@@ -506,7 +557,7 @@ public final class AppCoordinator: ObservableObject {
                 )
             }
         case .copyAsFile:
-            if copyRendered(document: document, baseImage: image, asFile: true) {
+            if copyRendered(document: document, baseImage: image, asFile: true, skipQuickAutoSave: didAutoSave) {
                 hudController.showNotice(
                     "Copied file",
                     symbol: "checkmark.circle.fill",
@@ -561,7 +612,11 @@ public final class AppCoordinator: ObservableObject {
         )
     }
 
-    private func closeStudioAndCollaboration() {
+    private func closeStudioAndCollaboration(restoreReEditingPin: Bool = true) {
+        if restoreReEditingPin, let backup = reEditingPinBackup {
+            reEditingPinBackup = nil
+            dispatchPin(.setPinVisibility(id: backup.id, isVisible: true))
+        }
         if whiteboardCollaboration.mode != .idle {
             whiteboardCollaboration.stopSession()
         }
@@ -571,16 +626,42 @@ public final class AppCoordinator: ObservableObject {
     private func makeAnnotationActions() -> AnnotationActions {
         AnnotationActions(
             onPin: { [weak self] doc, base in
-                self?.closeStudioAndCollaboration()
-                self?.pinDocument(doc, baseImage: base)
+                guard let self else { return }
+                let replacedPin = self.reEditingPinBackup
+                self.reEditingPinBackup = nil
+                if let replacedPin {
+                    self.dispatchPin(.removePins([replacedPin.id]))
+                }
+                self.closeStudioAndCollaboration(restoreReEditingPin: false)
+                self.pinDocument(doc, baseImage: base)
             },
             onCopy: { [weak self] doc, base in
-                self?.copyRendered(document: doc, baseImage: base, asFile: false)
-                self?.closeStudioAndCollaboration()
+                guard let self else { return }
+                if self.copyRendered(document: doc, baseImage: base, asFile: false) {
+                    self.hudController.showNotice(
+                        "Copied to clipboard",
+                        symbol: "checkmark.circle.fill",
+                        tint: StudioTheme.emerald,
+                        durationSeconds: 1.3
+                    )
+                }
+                if !self.whiteboardCollaboration.mode.isActiveSession {
+                    self.closeStudioAndCollaboration(restoreReEditingPin: true)
+                }
             },
             onCopyAsFile: { [weak self] doc, base in
-                self?.copyRendered(document: doc, baseImage: base, asFile: true)
-                self?.closeStudioAndCollaboration()
+                guard let self else { return }
+                if self.copyRendered(document: doc, baseImage: base, asFile: true) {
+                    self.hudController.showNotice(
+                        "Copied file",
+                        symbol: "checkmark.circle.fill",
+                        tint: StudioTheme.emerald,
+                        durationSeconds: 1.3
+                    )
+                }
+                if !self.whiteboardCollaboration.mode.isActiveSession {
+                    self.closeStudioAndCollaboration(restoreReEditingPin: true)
+                }
             },
             onSave: { [weak self] doc, base in
                 self?.saveRenderedInteractive(document: doc, baseImage: base)
@@ -597,7 +678,7 @@ public final class AppCoordinator: ObservableObject {
                 guard let self,
                       let rendered = try? renderer.render(baseImage: base, document: doc, forExport: true) else { return }
                 let filename = renderFilename(for: doc)
-                pasteboardService.sendToApplication(image: rendered, bundleID: bundleID, filename: filename)
+                pasteboardService.sendToApplication(image: rendered, bundleID: bundleID, filename: filename, scaleFactor: doc.scaleFactor)
             },
             onExtractOCR: { [weak self] doc, base in
                 self?.runOCR(document: doc, baseImage: base)
@@ -609,7 +690,7 @@ public final class AppCoordinator: ObservableObject {
                 self?.refreshCapture(metadata: doc.sourceMetadata)
             },
             onClose: { [weak self] in
-                self?.closeStudioAndCollaboration()
+                self?.closeStudioAndCollaboration(restoreReEditingPin: true)
             }
         )
     }
@@ -675,20 +756,29 @@ public final class AppCoordinator: ObservableObject {
 
         case let .remoteImageURL(url):
             Task { [weak self] in
-                guard let self,
-                      let (data, _) = try? await URLSession.shared.data(from: url),
-                      let nsImage = NSImage(data: data),
-                      let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                    return
+                guard let self else { return }
+                if let cgImage = await Self.fetchRemoteCGImage(from: url) {
+                    let logical = DisplayCoordinateSpace.toDisplaySize(PixelSize(width: cgImage.width, height: cgImage.height), scale: .retina2x)
+                    let doc = AnnotationDocument(
+                        logicalSize: logical,
+                        scaleFactor: .retina2x,
+                        colorGamut: .displayP3,
+                        sourceMetadata: CaptureSourceMetadata(captureKind: .clipboard, sourceRect: PointRect(origin: .zero, size: logical))
+                    )
+                    pinDocument(doc, baseImage: cgImage)
+                } else {
+                    guard ProFeatureGate.canAddPin(currentPinCount: pinWorkspace.pins.count, state: entitlementState) else {
+                        openPaywallWindow()
+                        return
+                    }
+                    let size = DisplaySize(width: 320, height: 140)
+                    let pin = PinItem(
+                        groupID: pinWorkspace.defaultGroupID,
+                        content: .textCard(text: url.absoluteString, fontSize: 13),
+                        frame: PointRect(origin: defaultPinOrigin(size: size), size: size)
+                    )
+                    dispatchPin(.addPin(pin))
                 }
-                let logical = DisplayCoordinateSpace.toDisplaySize(PixelSize(width: cgImage.width, height: cgImage.height), scale: .retina2x)
-                let doc = AnnotationDocument(
-                    logicalSize: logical,
-                    scaleFactor: .retina2x,
-                    colorGamut: .displayP3,
-                    sourceMetadata: CaptureSourceMetadata(captureKind: .clipboard, sourceRect: PointRect(origin: .zero, size: logical))
-                )
-                pinDocument(doc, baseImage: cgImage)
             }
 
         case let .text(text):
@@ -714,6 +804,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func addEditableColorCard(color: ManagedColor, label: String) {
+        guard ProFeatureGate.canAddPin(currentPinCount: pinWorkspace.pins.count, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         let size = DisplaySize(width: 240, height: 150)
         let pin = PinItem(
             groupID: pinWorkspace.defaultGroupID,
@@ -750,9 +844,8 @@ public final class AppCoordinator: ObservableObject {
     }
 
     private func toggleAllPinsVisibility() {
-        for group in pinWorkspace.groups {
-            dispatchPin(.toggleGroupVisibility(id: group.id))
-        }
+        let anyVisible = pinWorkspace.pins.contains { pinWorkspace.isEffectivelyVisible(pinID: $0.id) }
+        dispatchPin(.setAllVisible(!anyVisible))
     }
 
     private func makePinCallbacks() -> PinWindowCallbacks {
@@ -765,28 +858,37 @@ public final class AppCoordinator: ObservableObject {
             },
             onCopyImage: { [weak self] pin in
                 guard let self, let image = renderedImage(for: pin) else { return }
-                pasteboardService.copyImage(image, format: preferencesStore.preferences.autoSave.format)
+                let scale = pinScaleFactor(for: pin)
+                pasteboardService.copyImage(image, format: preferencesStore.preferences.autoSave.format, scaleFactor: scale)
             },
             onCopyAsFile: { [weak self] pin in
                 guard let self, let image = renderedImage(for: pin) else { return }
+                let scale = pinScaleFactor(for: pin)
                 let filename = FilenameTemplateRenderer.render(
                     template: preferencesStore.preferences.autoSave.filenameTemplate,
                     width: image.width,
                     height: image.height,
+                    scaleFactor: scale,
                     format: preferencesStore.preferences.autoSave.format
                 )
-                pasteboardService.copyImageAsFile(image, filename: filename, format: preferencesStore.preferences.autoSave.format)
+                pasteboardService.copyImageAsFile(image, filename: filename, format: preferencesStore.preferences.autoSave.format, scaleFactor: scale)
             },
             onSave: { [weak self] pin in
                 guard let self,
                       let image = renderedImage(for: pin),
-                      let data = try? renderer.encode(image, format: preferencesStore.preferences.autoSave.format, quality: preferencesStore.preferences.autoSave.jpegQuality) else {
+                      let data = try? renderer.encode(
+                        image,
+                        format: preferencesStore.preferences.autoSave.format,
+                        quality: preferencesStore.preferences.autoSave.jpegQuality,
+                        scaleFactor: pinScaleFactor(for: pin)
+                      ) else {
                     return
                 }
                 let filename = FilenameTemplateRenderer.render(
                     template: preferencesStore.preferences.autoSave.filenameTemplate,
                     width: image.width,
                     height: image.height,
+                    scaleFactor: pinScaleFactor(for: pin),
                     format: preferencesStore.preferences.autoSave.format
                 )
                 _ = saveService.saveInteractive(data: data, suggestedFilename: filename)
@@ -797,7 +899,7 @@ public final class AppCoordinator: ObservableObject {
             },
             onSendToApp: { [weak self] pin, bundleID in
                 guard let self, let image = renderedImage(for: pin) else { return }
-                pasteboardService.sendToApplication(image: image, bundleID: bundleID, filename: "SuperCapture-Pin.png")
+                pasteboardService.sendToApplication(image: image, bundleID: bundleID, filename: "SuperCapture-Pin.png", scaleFactor: pinScaleFactor(for: pin))
             },
             onOCR: { [weak self] pin in
                 guard let self, let image = renderedImage(for: pin) else { return }
@@ -857,9 +959,7 @@ public final class AppCoordinator: ObservableObject {
                         }
                     case let .remoteURL(url):
                         Task {
-                            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                                  let nsImg = NSImage(data: data),
-                                  let cgImg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+                            guard let cgImg = await Self.fetchRemoteCGImage(from: url) else { return }
                             let logical = DisplayCoordinateSpace.toDisplaySize(PixelSize(width: cgImg.width, height: cgImg.height), scale: .retina2x)
                             let doc = AnnotationDocument(
                                 logicalSize: logical,
@@ -889,8 +989,19 @@ public final class AppCoordinator: ObservableObject {
             nodes: nodes,
             presentation: presentation
         )
-        dispatchPin(.removePins([pin.id]))
+        if let priorBackup = reEditingPinBackup {
+            dispatchPin(.setPinVisibility(id: priorBackup.id, isVisible: true))
+        }
+        reEditingPinBackup = pin
+        dispatchPin(.setPinVisibility(id: pin.id, isVisible: false))
         openAnnotationStudio(baseImage: cgImage, document: doc)
+    }
+
+    private func pinScaleFactor(for pin: PinItem) -> ScaleFactor {
+        if case let .image(_, _, scaleFactor, _, _, _) = pin.content {
+            return scaleFactor
+        }
+        return .retina2x
     }
 
     private func renderedImage(for pin: PinItem) -> CGImage? {
@@ -907,11 +1018,86 @@ public final class AppCoordinator: ObservableObject {
             nodes: nodes,
             presentation: presentation
         )
-        return try? renderer.render(baseImage: base, document: doc, forExport: true)
+        guard let rendered = try? renderer.render(baseImage: base, document: doc, forExport: true) else {
+            return nil
+        }
+        return Self.applyPinTransforms(
+            to: rendered,
+            quarterTurns: pin.rotationQuarterTurns,
+            mirroredHorizontally: pin.mirroredHorizontally,
+            mirroredVertically: pin.mirroredVertically
+        )
+    }
+
+    private static func applyPinTransforms(
+        to image: CGImage,
+        quarterTurns: Int,
+        mirroredHorizontally: Bool,
+        mirroredVertically: Bool
+    ) -> CGImage {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        if turns == 0 && !mirroredHorizontally && !mirroredVertically {
+            return image
+        }
+        let swapAxes = turns % 2 != 0
+        let outW = swapAxes ? image.height : image.width
+        let outH = swapAxes ? image.width : image.height
+        let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return image
+        }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: CGFloat(outW) / 2.0, y: CGFloat(outH) / 2.0)
+        ctx.scaleBy(
+            x: mirroredHorizontally ? -1.0 : 1.0,
+            y: mirroredVertically ? -1.0 : 1.0
+        )
+        ctx.rotate(by: -CGFloat(turns) * .pi / 2.0)
+        ctx.draw(
+            image,
+            in: CGRect(
+                x: -CGFloat(image.width) / 2.0,
+                y: -CGFloat(image.height) / 2.0,
+                width: CGFloat(image.width),
+                height: CGFloat(image.height)
+            )
+        )
+        return ctx.makeImage() ?? image
+    }
+
+    private static func fetchRemoteCGImage(from url: URL) async -> CGImage? {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              data.count <= 25 * 1024 * 1024,
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        if let mime = http.mimeType?.lowercased(), !mime.hasPrefix("image/") && mime != "application/octet-stream" {
+            return nil
+        }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     @discardableResult
-    private func copyRendered(document: AnnotationDocument, baseImage: CGImage?, asFile: Bool) -> Bool {
+    private func copyRendered(
+        document: AnnotationDocument,
+        baseImage: CGImage?,
+        asFile: Bool,
+        skipQuickAutoSave: Bool = false
+    ) -> Bool {
         guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: true) else {
             return false
         }
@@ -919,11 +1105,11 @@ public final class AppCoordinator: ObservableObject {
         let format = preferencesStore.preferences.autoSave.format
         let filename = renderFilename(for: document)
         if asFile {
-            pasteboardService.copyImageAsFile(rendered, filename: filename, format: format)
+            pasteboardService.copyImageAsFile(rendered, filename: filename, format: format, scaleFactor: document.scaleFactor)
         } else {
-            pasteboardService.copyImage(rendered, format: format)
+            pasteboardService.copyImage(rendered, format: format, scaleFactor: document.scaleFactor)
         }
-        if preferencesStore.preferences.quickSaveOnCopy {
+        if preferencesStore.preferences.quickSaveOnCopy && !skipQuickAutoSave {
             autoSaveDocument(document, baseImage: baseImage)
         }
         return true
@@ -934,7 +1120,8 @@ public final class AppCoordinator: ObservableObject {
               let data = try? renderer.encode(
                 rendered,
                 format: preferencesStore.preferences.autoSave.format,
-                quality: preferencesStore.preferences.autoSave.jpegQuality
+                quality: preferencesStore.preferences.autoSave.jpegQuality,
+                scaleFactor: document.scaleFactor
               ) else {
             return
         }
@@ -948,14 +1135,18 @@ public final class AppCoordinator: ObservableObject {
               let data = try? renderer.encode(
                 rendered,
                 format: preferencesStore.preferences.autoSave.format,
-                quality: preferencesStore.preferences.autoSave.jpegQuality
+                quality: preferencesStore.preferences.autoSave.jpegQuality,
+                scaleFactor: document.scaleFactor
               ) else {
             return
         }
         _ = try? saveService.saveToAuthorizedDirectory(
             data: data,
             filename: renderFilename(for: document),
-            config: preferencesStore.preferences.autoSave
+            config: preferencesStore.preferences.autoSave,
+            onBookmarkRefreshed: { [weak self] refreshed in
+                self?.preferencesStore.preferences.autoSave.directoryBookmark = refreshed
+            }
         )
     }
 
@@ -1115,7 +1306,7 @@ public final class AppCoordinator: ObservableObject {
         }
     }
 
-    private func handleCLICommand(_ incoming: IncomingCLICommand) -> String {
+    private func handleCLICommand(_ incoming: IncomingCLICommand) async -> String {
         guard ProFeatureGate.isUnlocked(.cliAndHotCorners, state: entitlementState) else {
             return "ERROR: SuperCapture Pro required for CLI automation"
         }
@@ -1124,46 +1315,47 @@ public final class AppCoordinator: ObservableObject {
         }
         switch command {
         case let .capture(options):
+            let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .copy))
             switch options.target {
             case .interactive:
-                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .copy))
                 if options.delaySeconds > 0 {
-                    startDelayedCapture(seconds: options.delaySeconds)
+                    delayTask?.cancel()
+                    delayTask = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(options.delaySeconds))
+                        guard !Task.isCancelled else { return }
+                        self?.startRegionCapture(mode: .region, postAction: post)
+                    }
                 } else {
                     startRegionCapture(mode: .region, postAction: post)
                 }
                 return "OK: interactive capture started"
+
             case .activeWindow:
-                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .annotate(initialTool: nil)))
-                startActiveWindowCapture(postAction: post)
-                return "OK: active window capture triggered"
-            case let .region(rect):
-                Task {
-                    if options.delaySeconds > 0 {
-                        try? await Task.sleep(for: .seconds(options.delaySeconds))
-                    }
-                    guard let frame = try? await self.captureEngine.captureDisplay(includeCursor: options.includeCursor) else { return }
-                    let pxRect = DisplayCoordinateSpace.toPixelRect(rect, relativeTo: frame.logicalRect.origin, scale: frame.scaleFactor)
-                    let cropped = frame.image.cropping(to: pxRect.cgRect) ?? frame.image
-                    if let out = options.outputPath,
-                       let data = try? self.renderer.encode(cropped, format: .png, quality: 1.0) {
-                        try? data.write(to: URL(fileURLWithPath: out), options: .atomic)
-                    }
-                    let doc = AnnotationDocument(
-                        logicalSize: rect.size,
-                        scaleFactor: frame.scaleFactor,
-                        colorGamut: frame.colorGamut,
-                        sourceMetadata: CaptureSourceMetadata(captureKind: .region, sourceRect: rect, includedCursor: options.includeCursor)
-                    )
-                    if options.pinResult {
-                        self.pinDocument(doc, baseImage: cropped)
-                    } else if options.runOCR {
-                        self.runOCR(image: cropped)
-                    } else if options.scanQR {
-                        self.runQR(image: cropped)
-                    }
+                if options.delaySeconds > 0 {
+                    try? await Task.sleep(for: .seconds(options.delaySeconds))
                 }
-                return "OK: region capture scheduled"
+                guard let frame = try? await captureEngine.captureWindow(
+                    includeCursor: options.includeCursor,
+                    includeShadow: false
+                ) else {
+                    return "ERROR: unable to capture active window"
+                }
+                return await finalizeCLICapture(image: frame.image, logicalRect: frame.logicalRect, scaleFactor: frame.scaleFactor, colorGamut: frame.colorGamut, kind: .window, options: options)
+
+            case let .region(rect):
+                if options.delaySeconds > 0 {
+                    try? await Task.sleep(for: .seconds(options.delaySeconds))
+                }
+                guard let frame = try? await captureEngine.captureDisplay(includeCursor: options.includeCursor) else {
+                    return "ERROR: unable to capture display"
+                }
+                let pxRect = DisplayCoordinateSpace.toPixelRect(rect, relativeTo: frame.logicalRect.origin, scale: frame.scaleFactor)
+                let bounds = CGRect(x: 0, y: 0, width: frame.image.width, height: frame.image.height)
+                let clamped = pxRect.cgRect.intersection(bounds).integral
+                guard !clamped.isEmpty, let cropped = frame.image.cropping(to: clamped) else {
+                    return "ERROR: requested region is outside the active display"
+                }
+                return await finalizeCLICapture(image: cropped, logicalRect: rect, scaleFactor: frame.scaleFactor, colorGamut: frame.colorGamut, kind: .region, options: options)
             }
         case let .whiteboard(transparent):
             openWhiteboard(transparent: transparent)
@@ -1175,10 +1367,67 @@ public final class AppCoordinator: ObservableObject {
             openHistoryWindow()
             return "OK: history opened"
         case .version:
-            return "supercapture 1.0.0"
+            return "supercapture 1.1.0"
         case .help:
             return "OK"
         }
+    }
+
+    private func finalizeCLICapture(
+        image: CGImage,
+        logicalRect: PointRect,
+        scaleFactor: ScaleFactor,
+        colorGamut: ColorGamut,
+        kind: CaptureKind,
+        options: CLICaptureOptions
+    ) async -> String {
+        var nodes: [AnnotationNode] = []
+        if options.autoRedact {
+            let regions = (try? await visionAnalyzer.detectSensitiveRegions(in: image)) ?? []
+            nodes = SmartRedactor.makeRedactionNodes(from: regions, canvasLogicalSize: logicalRect.size, style: .mosaic, mosaicBlockSize: 12)
+        }
+        let doc = AnnotationDocument(
+            logicalSize: logicalRect.size,
+            scaleFactor: scaleFactor,
+            colorGamut: colorGamut,
+            sourceMetadata: CaptureSourceMetadata(captureKind: kind, sourceRect: logicalRect, includedCursor: options.includeCursor),
+            nodes: nodes
+        )
+        let exportedImage = (try? renderer.render(baseImage: image, document: doc, forExport: true)) ?? image
+        var summaryParts: [String] = []
+        if options.autoRedact {
+            summaryParts.append("redacted=\(nodes.count)")
+        }
+        if let out = options.outputPath {
+            let ext = URL(fileURLWithPath: out).pathExtension.lowercased()
+            let format: ExportImageFormat = (ext == "jpg" || ext == "jpeg") ? .jpeg : .png
+            guard let data = try? renderer.encode(exportedImage, format: format, quality: preferencesStore.preferences.autoSave.jpegQuality, scaleFactor: scaleFactor) else {
+                return "ERROR: failed to encode output image"
+            }
+            do {
+                try data.write(to: URL(fileURLWithPath: out), options: .atomic)
+                summaryParts.append("saved=\(out)")
+            } catch {
+                return "ERROR: failed to write \(out): \(error.localizedDescription)"
+            }
+        }
+        if options.pinResult {
+            pinDocument(doc, baseImage: image)
+            summaryParts.append("pinned=true")
+        }
+        if options.runOCR {
+            runOCR(image: exportedImage)
+            summaryParts.append("ocr=started")
+        }
+        if options.scanQR {
+            runQR(image: exportedImage)
+            summaryParts.append("qr=started")
+        }
+        if options.outputPath == nil && !options.pinResult && !options.runOCR && !options.scanQR {
+            _ = copyRendered(document: doc, baseImage: image, asFile: false)
+            summaryParts.append("copied=true")
+        }
+        return "OK: " + summaryParts.joined(separator: " ")
     }
 
     public func openSettingsWindow() {
@@ -1482,6 +1731,10 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func handleHistoryOCR(_ entry: HistoryEntrySummary) {
+        guard ProFeatureGate.isUnlocked(.ocrAndQR, state: entitlementState) else {
+            openPaywallWindow()
+            return
+        }
         Task { [weak self] in
             guard let self,
                   let data = try? await self.historyStore.loadOriginalImage(id: entry.id),
@@ -1493,23 +1746,60 @@ public final class AppCoordinator: ObservableObject {
 
     public func loadHistoryThumbnail(id: UUID) async -> NSImage? {
         guard let data = try? await historyStore.loadOriginalImage(id: id) else { return nil }
-        return NSImage(data: data)
+        let cgThumb: CGImage? = await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 560
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }.value
+        guard let cgThumb else { return NSImage(data: data) }
+        return NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
     }
 
     public func dispatchPinAction(_ action: PinWorkspaceAction) {
         dispatchPin(action)
     }
 
-    public func purchasePlan(_ productID: SubscriptionProductID) async {
-        if let outcome = try? await entitlementService.purchase(productID),
-           case let .purchased(newState) = outcome {
-            entitlementState = newState
+    public func purchasePlan(_ productID: SubscriptionProductID) async -> (ok: Bool, message: String?) {
+        guard capabilityProvider.channel == .macAppStore else {
+            return (false, "StoreKit purchases are only available in the Mac App Store edition.")
+        }
+        do {
+            let outcome = try await entitlementService.purchase(productID)
+            switch outcome {
+            case let .purchased(newState):
+                entitlementState = newState
+                return (true, "SuperCapture Pro unlocked.")
+            case .userCancelled:
+                return (false, nil)
+            case .pending:
+                return (true, "Purchase is pending approval.")
+            case .unverified:
+                return (false, "Purchase transaction could not be verified.")
+            case .productNotFound:
+                return (false, "Product is currently unavailable on the App Store.")
+            }
+        } catch {
+            return (false, error.localizedDescription)
         }
     }
 
-    public func restoreStoreKitPurchases() async {
-        if let refreshed = try? await entitlementService.restorePurchases() {
+    public func restoreStoreKitPurchases() async -> (ok: Bool, message: String?) {
+        guard capabilityProvider.channel == .macAppStore else {
+            return (false, "Restore is only available in the Mac App Store edition.")
+        }
+        do {
+            let refreshed = try await entitlementService.restorePurchases()
             entitlementState = refreshed
+            if refreshed.isProUnlocked {
+                return (true, "Purchases restored. SuperCapture Pro is active.")
+            }
+            return (false, "No active Pro purchases found on this Apple Account.")
+        } catch {
+            return (false, error.localizedDescription)
         }
     }
 
@@ -1590,22 +1880,28 @@ public final class AppCoordinator: ObservableObject {
             let fitting = hostingController.view.fittingSize
             window.setContentSize(NSSize(width: spec.defaultSize.width, height: max(spec.minSize.height, fitting.height)))
         }
+        window.center()
         if let autosaveName = spec.autosaveName, window.setFrameAutosaveName(autosaveName) {
             if window.frame.width < spec.minSize.width || window.frame.height < spec.minSize.height {
                 window.setContentSize(spec.defaultSize)
                 window.center()
             }
-        } else {
-            window.center()
         }
-        if let onClose {
+        if onClose != nil || releaseContentOnClose {
             let windowID = ObjectIdentifier(window)
             let delegate = UtilityWindowCloseDelegate { [weak self, weak window] in
                 if releaseContentOnClose {
                     self?.utilityWindowDelegates.removeValue(forKey: windowID)
                     window?.contentViewController = nil
+                    if let window {
+                        if self?.historyWindow === window { self?.historyWindow = nil }
+                        if self?.groupManagerWindow === window { self?.groupManagerWindow = nil }
+                        if self?.paywallWindow === window { self?.paywallWindow = nil }
+                        if self?.permissionsWindow === window { self?.permissionsWindow = nil }
+                        if self?.joinWhiteboardWindow === window { self?.joinWhiteboardWindow = nil }
+                    }
                 }
-                onClose()
+                onClose?()
             }
             utilityWindowDelegates[windowID] = delegate
             window.delegate = delegate
@@ -1740,7 +2036,8 @@ private struct ObservedHistoryHost: View {
             onOCR: { entry in coordinator.handleHistoryOCR(entry) },
             onDelete: { id in coordinator.handleDeleteHistoryEntry(id) },
             onPurgeAll: { coordinator.handlePurgeHistory() },
-            onCaptureNew: { coordinator.triggerRegionCaptureFromUI() }
+            onCaptureNew: { coordinator.triggerRegionCaptureFromUI() },
+            captureShortcutLabel: coordinator.preferencesStore.preferences.hotkeys[.captureRegion]?.displayLabel
         )
     }
 }

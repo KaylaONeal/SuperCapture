@@ -73,6 +73,13 @@ public final class ScreenCaptureEngine: Sendable {
         }
     }
 
+    @MainActor
+    public func cursorDisplayID() -> CGDirectDisplayID? {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main ?? NSScreen.screens.first
+        return (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
     public func availableWindows(excludingOwnPID: pid_t = ProcessInfo.processInfo.processIdentifier) async throws -> [DetectedElementBounds] {
         let content: SCShareableContent
         do {
@@ -84,6 +91,7 @@ public final class ScreenCaptureEngine: Sendable {
         return content.windows.compactMap { window in
             guard window.owningApplication?.processID != excludingOwnPID,
                   window.isOnScreen,
+                  window.windowLayer == 0,
                   window.frame.width >= 24,
                   window.frame.height >= 24 else {
                 return nil
@@ -101,7 +109,8 @@ public final class ScreenCaptureEngine: Sendable {
     public func captureDisplay(
         displayID: CGDirectDisplayID? = nil,
         includeCursor: Bool = false,
-        excludingWindowIDs: Set<UInt32> = []
+        excludingWindowIDs: Set<UInt32> = [],
+        excludingOwnProcess: Bool = true
     ) async throws -> CapturedFrame {
         let content: SCShareableContent
         do {
@@ -110,9 +119,16 @@ public final class ScreenCaptureEngine: Sendable {
             throw CaptureEngineError.permissionDenied
         }
 
-        let targetDisplay: SCDisplay?
+        let resolvedDisplayID: CGDirectDisplayID?
         if let displayID {
-            targetDisplay = content.displays.first(where: { $0.displayID == displayID })
+            resolvedDisplayID = displayID
+        } else {
+            resolvedDisplayID = await cursorDisplayID()
+        }
+
+        let targetDisplay: SCDisplay?
+        if let resolvedDisplayID {
+            targetDisplay = content.displays.first(where: { $0.displayID == resolvedDisplayID }) ?? content.displays.first
         } else {
             targetDisplay = content.displays.first
         }
@@ -120,7 +136,11 @@ public final class ScreenCaptureEngine: Sendable {
             throw CaptureEngineError.displayNotFound
         }
 
-        let excluded = content.windows.filter { excludingWindowIDs.contains($0.windowID) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let excluded = content.windows.filter { window in
+            excludingWindowIDs.contains(window.windowID)
+                || (excludingOwnProcess && window.owningApplication?.processID == ownPID)
+        }
         let filter = SCContentFilter(display: display, excludingWindows: excluded)
         let capturedDisplayID = display.displayID
         let scale = await MainActor.run {
@@ -171,9 +191,9 @@ public final class ScreenCaptureEngine: Sendable {
         } else {
             let frontPID = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
             targetWindow = content.windows.first(where: {
-                $0.owningApplication?.processID == frontPID && $0.isOnScreen && $0.frame.width > 40 && $0.frame.height > 40
+                $0.owningApplication?.processID == frontPID && $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width > 40 && $0.frame.height > 40
             }) ?? content.windows.first(where: {
-                $0.owningApplication?.processID != ownPID && $0.isOnScreen && $0.frame.width > 40 && $0.frame.height > 40
+                $0.owningApplication?.processID != ownPID && $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width > 40 && $0.frame.height > 40
             })
         }
 

@@ -12,6 +12,9 @@ public struct HistoryBrowserView: View {
     public let onDelete: @MainActor (UUID) -> Void
     public let onPurgeAll: @MainActor () -> Void
     public let onCaptureNew: (@MainActor () -> Void)?
+    public let captureShortcutLabel: String?
+
+    @MainActor private static var appNameCache: [String: String] = [:]
 
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var activeFilter: SidebarFilter? = .all
@@ -59,7 +62,8 @@ public struct HistoryBrowserView: View {
         onOCR: @escaping @MainActor (HistoryEntrySummary) -> Void,
         onDelete: @escaping @MainActor (UUID) -> Void,
         onPurgeAll: @escaping @MainActor () -> Void,
-        onCaptureNew: (@MainActor () -> Void)? = nil
+        onCaptureNew: (@MainActor () -> Void)? = nil,
+        captureShortcutLabel: String? = nil
     ) {
         self.entries = entries
         self.loadThumbnail = loadThumbnail
@@ -70,6 +74,7 @@ public struct HistoryBrowserView: View {
         self.onDelete = onDelete
         self.onPurgeAll = onPurgeAll
         self.onCaptureNew = onCaptureNew
+        self.captureShortcutLabel = captureShortcutLabel
     }
 
     private func entriesMatching(filter: SidebarFilter) -> [HistoryEntrySummary] {
@@ -504,7 +509,15 @@ public struct HistoryBrowserView: View {
             }
         }
         .padding(4)
-        .studioFloatingChrome(cornerRadius: 8, darkroomBacked: false)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(compact ? StudioTheme.windowCanvas.opacity(0.92) : StudioTheme.controlSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(StudioTheme.hairline, lineWidth: 0.75)
+        )
+        .shadow(color: compact ? Color.black.opacity(0.18) : .clear, radius: 6, y: 2)
     }
 
     private func actionButton(
@@ -565,9 +578,11 @@ public struct HistoryBrowserView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Label("Capture Region", systemImage: "viewfinder")
-                        Text("⌘1")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .opacity(0.82)
+                        if let shortcut = captureShortcutLabel, !shortcut.isEmpty {
+                            Text(shortcut)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .opacity(0.82)
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -627,16 +642,27 @@ public struct HistoryBrowserView: View {
               !bundleID.isEmpty else {
             return nil
         }
+        if let cached = Self.appNameCache[bundleID] {
+            return cached
+        }
+        let resolved: String
         if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             let raw = FileManager.default.displayName(atPath: appURL.path)
-            return raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+            resolved = raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+        } else {
+            let segments = bundleID.split(separator: ".").map(String.init)
+            if let last = segments.last {
+                if last.caseInsensitiveCompare("Desktop") == .orderedSame, segments.count >= 2 {
+                    resolved = segments[segments.count - 2].capitalized
+                } else {
+                    resolved = last
+                }
+            } else {
+                resolved = bundleID
+            }
         }
-        let segments = bundleID.split(separator: ".").map(String.init)
-        guard let last = segments.last else { return bundleID }
-        if last.caseInsensitiveCompare("Desktop") == .orderedSame, segments.count >= 2 {
-            return segments[segments.count - 2].capitalized
-        }
-        return last
+        Self.appNameCache[bundleID] = resolved
+        return resolved
     }
 
     private func displayTitle(for entry: HistoryEntrySummary) -> String {

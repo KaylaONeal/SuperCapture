@@ -6,9 +6,9 @@ import SwiftUI
 public struct PaywallView: View {
     public let channel: DistributionChannel
     public let state: EntitlementState
-    public let onPurchaseYearly: () async -> Void
-    public let onPurchaseLifetime: () async -> Void
-    public let onRestorePurchases: () async -> Void
+    public let onPurchaseYearly: () async -> (ok: Bool, message: String?)
+    public let onPurchaseLifetime: () async -> (ok: Bool, message: String?)
+    public let onRestorePurchases: () async -> (ok: Bool, message: String?)
     public let onRefreshEntitlements: () async -> Void
     public let onHandleRedeemedTransaction: ((VerificationResult<StoreKit.Transaction>) async -> Bool)?
     public let onActivateDirectLicense: ((String) -> Bool)?
@@ -20,8 +20,11 @@ public struct PaywallView: View {
     @State private var isPurchasing = false
     @State private var isShowingOfferCodeRedemption = false
     @State private var offerCodeFeedback: (ok: Bool, message: String)?
+    @State private var yearlyDisplayPrice: String = "$3.99"
+    @State private var lifetimeDisplayPrice: String = "$9.99"
+    @State private var eligibleForIntroOffer: Bool = true
     #if !DISTRIBUTION_MAS
-    @State private var showDirectLicenseInput = false
+    @State private var showDirectLicenseInput = true
     @State private var directLicenseKey = ""
     @State private var licenseFeedback: (ok: Bool, message: String)?
     #endif
@@ -64,9 +67,9 @@ public struct PaywallView: View {
     public init(
         channel: DistributionChannel,
         state: EntitlementState,
-        onPurchaseYearly: @escaping () async -> Void,
-        onPurchaseLifetime: @escaping () async -> Void,
-        onRestorePurchases: @escaping () async -> Void,
+        onPurchaseYearly: @escaping () async -> (ok: Bool, message: String?),
+        onPurchaseLifetime: @escaping () async -> (ok: Bool, message: String?),
+        onRestorePurchases: @escaping () async -> (ok: Bool, message: String?),
         onRefreshEntitlements: @escaping () async -> Void = {},
         onHandleRedeemedTransaction: ((VerificationResult<StoreKit.Transaction>) async -> Bool)? = nil,
         onActivateDirectLicense: ((String) -> Bool)? = nil,
@@ -106,23 +109,25 @@ public struct PaywallView: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    planOptionCard(
-                        option: .yearly,
-                        title: "Pro Yearly",
-                        price: "$3.99",
-                        cadence: "/ year",
-                        note: "Includes 14-day free trial",
-                        badge: nil
-                    )
-                    planOptionCard(
-                        option: .lifetime,
-                        title: "Pro Lifetime",
-                        price: "$9.99",
-                        cadence: "one-time",
-                        note: "Pay once, own forever",
-                        badge: "Best Value"
-                    )
+                if channel == .macAppStore {
+                    HStack(spacing: 10) {
+                        planOptionCard(
+                            option: .yearly,
+                            title: "Pro Yearly",
+                            price: yearlyDisplayPrice,
+                            cadence: "/ year",
+                            note: eligibleForIntroOffer ? "Includes 14-day free trial" : "Billed annually",
+                            badge: nil
+                        )
+                        planOptionCard(
+                            option: .lifetime,
+                            title: "Pro Lifetime",
+                            price: lifetimeDisplayPrice,
+                            cadence: "one-time",
+                            note: "Pay once, own forever",
+                            badge: "Best Value"
+                        )
+                    }
                 }
 
                 #if !DISTRIBUTION_MAS
@@ -132,39 +137,66 @@ public struct PaywallView: View {
                 #endif
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Button {
-                        isPurchasing = true
-                        Task {
-                            if selectedPlan == .yearly {
-                                await onPurchaseYearly()
-                            } else {
-                                await onPurchaseLifetime()
+                    if channel == .macAppStore {
+                        Button {
+                            offerCodeFeedback = nil
+                            isPurchasing = true
+                            Task {
+                                let result = selectedPlan == .yearly
+                                    ? await onPurchaseYearly()
+                                    : await onPurchaseLifetime()
+                                isPurchasing = false
+                                if let message = result.message {
+                                    offerCodeFeedback = (result.ok, message)
+                                }
                             }
-                            isPurchasing = false
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isPurchasing {
-                                ProgressView()
-                                    .controlSize(.small)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isPurchasing {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(primaryButtonTitle)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .monospacedDigit()
                             }
-                            Text(primaryButtonTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .monospacedDigit()
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .tint(StudioTheme.cobalt)
+                        .disabled(isPurchasing)
+                        .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button {
+                            if let url = URL(string: "https://kaylaoneal.github.io/SuperCapture/") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Get Direct Edition License Key…")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .tint(StudioTheme.cobalt)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(StudioTheme.cobalt)
-                    .disabled(isPurchasing)
-                    .keyboardShortcut(.defaultAction)
 
                     HStack(spacing: 8) {
                         if channel == .macAppStore {
                             HStack(spacing: 7) {
                                 Button("Restore Purchases") {
-                                    Task { await onRestorePurchases() }
+                                    offerCodeFeedback = nil
+                                    Task {
+                                        let result = await onRestorePurchases()
+                                        if let message = result.message {
+                                            offerCodeFeedback = (result.ok, message)
+                                        }
+                                    }
                                 }
                                 .buttonStyle(.plain)
                                 .lineLimit(1)
@@ -218,17 +250,43 @@ public struct PaywallView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text(legalFootnote)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(legalFootnote)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            Button("Privacy Policy") {
+                                if let url = URL(string: "https://kaylaoneal.github.io/SuperCapture/privacy.html") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+
+                            Button("Terms of Use (EULA)") {
+                                if let url = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(adaptiveAccent)
+                    }
                 }
             }
             .padding(20)
         }
         .frame(minWidth: 512, maxWidth: 512, maxHeight: .infinity, alignment: .top)
         .background(StudioTheme.windowCanvas.ignoresSafeArea())
+        .task {
+            await loadLocalizedStoreKitMetadata()
+        }
         .modifier(
             OfferCodeRedemptionSheetModifier(
                 isEnabled: channel == .macAppStore,
@@ -239,6 +297,26 @@ public struct PaywallView: View {
             )
         )
         .onExitCommand(perform: onDismiss)
+    }
+
+    private func loadLocalizedStoreKitMetadata() async {
+        guard channel == .macAppStore else { return }
+        guard let products = try? await Product.products(for: [
+            SubscriptionProductID.yearly.rawValue,
+            SubscriptionProductID.lifetime.rawValue
+        ]) else {
+            return
+        }
+        for product in products {
+            if product.id == SubscriptionProductID.yearly.rawValue {
+                yearlyDisplayPrice = product.displayPrice
+                if let sub = product.subscription {
+                    eligibleForIntroOffer = await sub.isEligibleForIntroOffer
+                }
+            } else if product.id == SubscriptionProductID.lifetime.rawValue {
+                lifetimeDisplayPrice = product.displayPrice
+            }
+        }
     }
 
     private func redeemOfferCode() {
@@ -252,9 +330,12 @@ public struct PaywallView: View {
 
     private var legalFootnote: String {
         if channel == .macAppStore {
-            return "14-day free trial included. Yearly subscriptions auto-renew at $3.99/year unless canceled at least 24 hours before renewal in System Settings."
+            if eligibleForIntroOffer {
+                return "14-day free trial included. Yearly subscriptions auto-renew at \(yearlyDisplayPrice)/year unless canceled at least 24 hours before renewal in System Settings."
+            }
+            return "Yearly subscriptions auto-renew at \(yearlyDisplayPrice)/year unless canceled at least 24 hours before renewal in System Settings."
         }
-        return "Includes a 14-day full-featured trial. Choose Yearly or Lifetime Pro, or activate an existing Direct Edition license key offline."
+        return "Includes a 14-day full-featured trial. Activate a Direct Edition license key offline anytime."
     }
 
     private var headerSection: some View {
@@ -514,9 +595,11 @@ public struct PaywallView: View {
     private var primaryButtonTitle: String {
         switch selectedPlan {
         case .yearly:
-            return "Start 14-Day Free Trial — $3.99/yr"
+            return eligibleForIntroOffer
+                ? "Start 14-Day Free Trial — \(yearlyDisplayPrice)/yr"
+                : "Subscribe Yearly — \(yearlyDisplayPrice)/yr"
         case .lifetime:
-            return "Unlock Lifetime Pro — $9.99"
+            return "Unlock Lifetime Pro — \(lifetimeDisplayPrice)"
         }
     }
 }
@@ -558,6 +641,7 @@ private struct OfferCodeRedemptionSheetModifier: ViewModifier {
                 case .success:
                     Task {
                         await onRefreshEntitlements()
+                        onFeedback((true, "Offer code redeemed. Entitlements refreshed."))
                     }
                 case let .failure(error):
                     handleError(error)

@@ -3,7 +3,7 @@ import SuperCaptureCore
 
 @MainActor
 public final class NonActivatingOverlayPanel: NSPanel {
-    public var onScrollWheel: ((NSEvent) -> Void)?
+    public var onScrollWheel: ((NSEvent) -> Bool)?
     public var onKeyDownEvent: ((NSEvent) -> Bool)?
 
     public init(
@@ -41,11 +41,10 @@ public final class NonActivatingOverlayPanel: NSPanel {
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        if let onScrollWheel {
-            onScrollWheel(event)
-        } else {
-            super.scrollWheel(with: event)
+        if let onScrollWheel, onScrollWheel(event) {
+            return
         }
+        super.scrollWheel(with: event)
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -68,6 +67,7 @@ public final class FullScreenCaptureOverlayWindow: NSPanel {
             defer: false
         )
         self.setFrame(screen.frame, display: true)
+        self.appearance = NSAppearance(named: .darkAqua)
         self.level = .screenSaver
         self.isOpaque = false
         self.backgroundColor = .clear

@@ -43,6 +43,6 @@ public protocol DistributionCapabilityProvider: AnyObject {
         onTrigger: @escaping @MainActor (HotCornerAction) -> Void
     )
     func stopHotCornerMonitoring()
-    func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) -> String)
+    func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) async -> String)
     func stopCLIAutomationServer()
 }

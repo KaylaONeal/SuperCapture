@@ -83,7 +83,7 @@ enum UIAuditRenderer {
         )
         let pin2 = PinItem(
             groupID: createdGroupID,
-            content: .textCard(text: "Check Light/Dark contrast on Settings palette swatches & inactive window states.", fontSize: 13),
+            content: .textCard(text: "Verify Display P3 accent contrast & hairline alignment across floating reference cards.", fontSize: 13),
             frame: PointRect(x: 140, y: 140, width: 320, height: 180),
             opacity: 0.85
         )
@@ -247,9 +247,9 @@ enum UIAuditRenderer {
             let paywallView = PaywallView(
                 channel: coordinator.capabilityProvider.channel,
                 state: .trialActive(daysRemaining: 11, expiresAt: now.addingTimeInterval(11 * 86_400)),
-                onPurchaseYearly: {},
-                onPurchaseLifetime: {},
-                onRestorePurchases: {},
+                onPurchaseYearly: { (true, nil) },
+                onPurchaseLifetime: { (true, nil) },
+                onRestorePurchases: { (true, nil) },
                 onActivateDirectLicense: { _ in true },
                 onDismiss: {}
             )
@@ -452,7 +452,13 @@ enum UIAuditRenderer {
             )
         }
 
-        print("UI-AUDIT PASS: rendered screenshots to \(outputDirectory.path)")
+        let writtenPNGs = ((try? FileManager.default.contentsOfDirectory(at: outputDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "png" }
+        guard !writtenPNGs.isEmpty else {
+            fputs("UI-AUDIT FAIL: wrote 0 PNG screenshots to \(outputDirectory.path)\n", stderr)
+            return 1
+        }
+        print("UI-AUDIT PASS: rendered \(writtenPNGs.count) screenshots to \(outputDirectory.path)")
         return 0
     }
 
@@ -518,7 +524,11 @@ enum UIAuditRenderer {
             if let rep = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) {
                 hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
                 if let png = rep.representation(using: .png, properties: [:]) {
-                    try? png.write(to: url, options: .atomic)
+                    do {
+                        try png.write(to: url, options: .atomic)
+                    } catch {
+                        fputs("UI-AUDIT WARN: failed to write \(url.path): \(error)\n", stderr)
+                    }
                 }
             }
         }

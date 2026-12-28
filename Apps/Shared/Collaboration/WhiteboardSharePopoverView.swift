@@ -364,6 +364,34 @@ public struct JoinWhiteboardSheetView: View {
                     RoundedRectangle(cornerRadius: StudioTheme.cardCornerRadius, style: .continuous)
                         .strokeBorder(StudioTheme.hairline, lineWidth: 0.75)
                 )
+            } else if case let .hosting(roomTitle, pin) = session.mode {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        StudioStatusPill("Hosting", icon: "dot.radiowaves.left.and.right", tint: StudioTheme.emerald)
+                        Text(roomTitle)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    Text("You are currently hosting PIN \(pin.spacedDisplay). Stop hosting before joining another nearby whiteboard.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    SubtleDestructiveButton(title: "Stop Hosting & Search Nearby", symbol: "stop.circle") {
+                        session.stopSession()
+                        session.startBrowsing()
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    StudioTheme.controlSurface,
+                    in: RoundedRectangle(cornerRadius: StudioTheme.cardCornerRadius, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: StudioTheme.cardCornerRadius, style: .continuous)
+                        .strokeBorder(StudioTheme.hairline, lineWidth: 0.75)
+                )
             } else {
                 JoinNearbyWhiteboardContent(session: session)
             }
@@ -497,6 +525,17 @@ private struct JoinNearbyWhiteboardContent: View {
         }
         .onChange(of: session.discoveredRooms) { _, updatedRooms in
             syncDefaultRoomSelection(with: updatedRooms)
+        }
+        .onChange(of: pinInput) { _, _ in
+            if session.lastError != nil {
+                session.lastError = nil
+            }
+        }
+        .onChange(of: session.mode) { oldMode, newMode in
+            if case .joining = oldMode, case .browsing = newMode, session.lastError != nil {
+                pinInput = ""
+                isPINFocused = true
+            }
         }
     }
 
@@ -748,7 +787,10 @@ private struct PINKeyCaptureRepresentable: NSViewRepresentable {
         }
         nsView.onSubmit = onSubmit
         if isFocused, let window = nsView.window, window.firstResponder !== nsView {
-            window.makeFirstResponder(nsView)
+            DispatchQueue.main.async { [weak window, weak nsView] in
+                guard let window, let nsView, window.firstResponder !== nsView else { return }
+                window.makeFirstResponder(nsView)
+            }
         }
     }
 }
@@ -760,6 +802,14 @@ private final class PINKeyCaptureNSView: NSView {
     var onSubmit: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
+
+    @objc func paste(_ sender: Any?) {
+        if let pasted = NSPasteboard.general.string(forType: .string) {
+            let filtered = FourDigitPINInputView.filterDigits(pasted)
+            currentDigits = filtered
+            onDigitsChanged?(filtered)
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()

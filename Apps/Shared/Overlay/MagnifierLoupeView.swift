@@ -147,16 +147,45 @@ public struct MagnifierLoupeView: View {
     }
 
     private func croppedLoupeImage() -> CGImage? {
-        guard let sourceImage else { return nil }
-        let span = max(9, Int(loupeWidth) / max(1, config.zoomFactor))
+        guard let sourceImage, sourceImage.width > 0, sourceImage.height > 0 else { return nil }
+        let rawSpan = max(9, Int(loupeWidth) / max(1, config.zoomFactor))
+        let span = rawSpan.isMultiple(of: 2) ? rawSpan + 1 : rawSpan
         let half = span / 2
-        let rect = CGRect(
-            x: max(0, min(sourceImage.width - span, cursorPixel.x - half)),
-            y: max(0, min(sourceImage.height - span, cursorPixel.y - half)),
-            width: min(span, sourceImage.width),
-            height: min(span, sourceImage.height)
-        )
-        return sourceImage.cropping(to: rect)
+        let desiredOriginX = cursorPixel.x - half
+        let desiredOriginY = cursorPixel.y - half
+        let desiredRect = CGRect(x: desiredOriginX, y: desiredOriginY, width: span, height: span)
+        let bounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+
+        if bounds.contains(desiredRect) {
+            return sourceImage.cropping(to: desiredRect)
+        }
+
+        let intersection = desiredRect.intersection(bounds)
+        guard !intersection.isEmpty, let cropped = sourceImage.cropping(to: intersection) else {
+            return nil
+        }
+
+        let colorSpace = sourceImage.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: span,
+            height: span,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return cropped
+        }
+
+        ctx.setFillColor(red: 0.067, green: 0.078, blue: 0.098, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: span, height: span))
+        ctx.interpolationQuality = .none
+        let destX = intersection.minX - desiredRect.minX
+        let destYTopDown = intersection.minY - desiredRect.minY
+        let destYBottomUp = CGFloat(span) - destYTopDown - intersection.height
+        ctx.draw(cropped, in: CGRect(x: destX, y: destYBottomUp, width: intersection.width, height: intersection.height))
+        return ctx.makeImage()
     }
 }
 
