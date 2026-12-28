@@ -1,5 +1,30 @@
 import Foundation
 
+public enum LaunchAtLoginStatus: Equatable, Hashable, Sendable {
+    case disabled
+    case enabled
+    case requiresApproval
+    case unavailable(String)
+
+    public var isEffectivelyEnabled: Bool {
+        switch self {
+        case .enabled, .requiresApproval:
+            true
+        case .disabled, .unavailable:
+            false
+        }
+    }
+
+    public var canToggle: Bool {
+        switch self {
+        case .unavailable:
+            false
+        case .disabled, .enabled, .requiresApproval:
+            true
+        }
+    }
+}
+
 public struct CarbonModifierFlags: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: UInt32
 

@@ -7,6 +7,8 @@ public struct SettingsView: View {
     public let channel: DistributionChannel
     public let entitlementState: EntitlementState
     public let failedHotkeyActions: Set<HotkeyAction>
+    public let launchAtLoginStatus: LaunchAtLoginStatus
+    public let launchAtLoginError: String?
     public let onSelectAutoSaveFolder: () -> Void
     public let onExportPalette: () -> Void
     public let onImportPalette: () -> Void
@@ -14,6 +16,9 @@ public struct SettingsView: View {
     public let onOpenPaywall: () -> Void
     public let onPurgeHistory: () -> Void
     public let onHotkeyRecordingChanged: (Bool) -> Void
+    public let onToggleLaunchAtLogin: (Bool) -> Void
+    public let onOpenLoginItemsSettings: () -> Void
+    public let onRefreshLaunchAtLogin: () -> Void
 
     @State private var selectedSection: SettingsSection? = .general
     @State private var newIgnoredBundleID = ""
@@ -61,18 +66,25 @@ public struct SettingsView: View {
         channel: DistributionChannel,
         entitlementState: EntitlementState,
         failedHotkeyActions: Set<HotkeyAction> = [],
+        launchAtLoginStatus: LaunchAtLoginStatus = .disabled,
+        launchAtLoginError: String? = nil,
         onSelectAutoSaveFolder: @escaping () -> Void,
         onExportPalette: @escaping () -> Void,
         onImportPalette: @escaping () -> Void,
         onOpenPermissions: @escaping () -> Void,
         onOpenPaywall: @escaping () -> Void,
         onPurgeHistory: @escaping () -> Void,
-        onHotkeyRecordingChanged: @escaping (Bool) -> Void = { _ in }
+        onHotkeyRecordingChanged: @escaping (Bool) -> Void = { _ in },
+        onToggleLaunchAtLogin: @escaping (Bool) -> Void = { _ in },
+        onOpenLoginItemsSettings: @escaping () -> Void = {},
+        onRefreshLaunchAtLogin: @escaping () -> Void = {}
     ) {
         self.store = store
         self.channel = channel
         self.entitlementState = entitlementState
         self.failedHotkeyActions = failedHotkeyActions
+        self.launchAtLoginStatus = launchAtLoginStatus
+        self.launchAtLoginError = launchAtLoginError
         self.onSelectAutoSaveFolder = onSelectAutoSaveFolder
         self.onExportPalette = onExportPalette
         self.onImportPalette = onImportPalette
@@ -80,6 +92,9 @@ public struct SettingsView: View {
         self.onOpenPaywall = onOpenPaywall
         self.onPurgeHistory = onPurgeHistory
         self.onHotkeyRecordingChanged = onHotkeyRecordingChanged
+        self.onToggleLaunchAtLogin = onToggleLaunchAtLogin
+        self.onOpenLoginItemsSettings = onOpenLoginItemsSettings
+        self.onRefreshLaunchAtLogin = onRefreshLaunchAtLogin
     }
 
     public var body: some View {
@@ -127,6 +142,9 @@ public struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             stopHotkeyRecording()
         }
+        .onAppear {
+            onRefreshLaunchAtLogin()
+        }
         .onDisappear {
             if recordingAction != nil {
                 recordingAction = nil
@@ -159,6 +177,41 @@ public struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
+            Section("Startup") {
+                Toggle(
+                    "Launch SuperCapture at login",
+                    isOn: Binding(
+                        get: { launchAtLoginStatus.isEffectivelyEnabled },
+                        set: { onToggleLaunchAtLogin($0) }
+                    )
+                )
+                .disabled(!launchAtLoginStatus.canToggle)
+
+                if launchAtLoginStatus == .requiresApproval {
+                    HStack(spacing: 8) {
+                        StudioStatusPill(
+                            "Approval Needed",
+                            icon: "exclamationmark.triangle",
+                            tint: StudioTheme.amber
+                        )
+                        Spacer()
+                        Button("Open Login Items…", action: onOpenLoginItemsSettings)
+                    }
+                }
+
+                if case let .unavailable(reason) = launchAtLoginStatus {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let errorMessage = launchAtLoginError {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.crimson)
+                }
+            }
+
             Section {
                 Picker("Theme", selection: $store.preferences.appearance) {
                     Text("Follow System").tag(AppearanceMode.system)

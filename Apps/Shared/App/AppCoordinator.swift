@@ -17,6 +17,7 @@ public final class AppCoordinator: ObservableObject {
     public let pasteboardService: PasteboardService
     public let saveService: SecurityScopedSaveService
     public let hotkeyManager: CarbonHotkeyManager
+    public let launchAtLoginController: LaunchAtLoginController
     public let historyStore: CaptureHistoryStore
     public let entitlementService: StoreKit2EntitlementService
     public let overlayController: CaptureOverlayController
@@ -55,6 +56,7 @@ public final class AppCoordinator: ObservableObject {
         self.pasteboardService = PasteboardService()
         self.saveService = SecurityScopedSaveService()
         self.hotkeyManager = CarbonHotkeyManager()
+        self.launchAtLoginController = LaunchAtLoginController()
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -125,6 +127,7 @@ public final class AppCoordinator: ObservableObject {
         ocrPrewarmTask = nil
         hudController.dismiss()
         hotkeyManager.teardown()
+        launchAtLoginController.teardown()
         capabilityProvider.stopHotCornerMonitoring()
         capabilityProvider.stopCLIAutomationServer()
         entitlementService.stopListening()
@@ -1153,7 +1156,12 @@ public final class AppCoordinator: ObservableObject {
     }
 
     public func openSettingsWindow() {
-        let host = ObservedSettingsHost(coordinator: self, hotkeyManager: hotkeyManager)
+        launchAtLoginController.refresh()
+        let host = ObservedSettingsHost(
+            coordinator: self,
+            hotkeyManager: hotkeyManager,
+            launchAtLoginController: launchAtLoginController
+        )
         settingsWindow = presentUtilityWindow(
             existing: settingsWindow,
             spec: UtilityWindowSpec(
@@ -1635,9 +1643,11 @@ public final class AppCoordinator: ObservableObject {
         }
         pinnedWindowController.closeAll()
 
+        launchAtLoginController.refresh()
+        let loginItemStatus = launchAtLoginController.status
         let expectedAX = DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel)
         let expectedCLI = DistributionPolicy.isSupported(.cliAutomation, in: channel)
-        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true axSupported=\(expectedAX) cliSupported=\(expectedCLI)")
+        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true axSupported=\(expectedAX) cliSupported=\(expectedCLI) loginItemStatus=\(loginItemStatus)")
         return 0
     }
 }
@@ -1645,6 +1655,7 @@ public final class AppCoordinator: ObservableObject {
 private struct ObservedSettingsHost: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject var hotkeyManager: CarbonHotkeyManager
+    @ObservedObject var launchAtLoginController: LaunchAtLoginController
 
     var body: some View {
         SettingsView(
@@ -1652,6 +1663,8 @@ private struct ObservedSettingsHost: View {
             channel: coordinator.capabilityProvider.channel,
             entitlementState: coordinator.entitlementState,
             failedHotkeyActions: hotkeyManager.failedRegistrations,
+            launchAtLoginStatus: launchAtLoginController.status,
+            launchAtLoginError: launchAtLoginController.lastErrorMessage,
             onSelectAutoSaveFolder: { coordinator.handleSelectAutoSaveFolder() },
             onExportPalette: { coordinator.handleExportPalette() },
             onImportPalette: { coordinator.handleImportPalette() },
@@ -1660,6 +1673,15 @@ private struct ObservedSettingsHost: View {
             onPurgeHistory: { coordinator.handlePurgeHistory() },
             onHotkeyRecordingChanged: { suspended in
                 hotkeyManager.setRecordingSuspended(suspended)
+            },
+            onToggleLaunchAtLogin: { enabled in
+                launchAtLoginController.setEnabled(enabled)
+            },
+            onOpenLoginItemsSettings: {
+                launchAtLoginController.openSystemSettingsLoginItems()
+            },
+            onRefreshLaunchAtLogin: {
+                launchAtLoginController.refresh()
             }
         )
     }

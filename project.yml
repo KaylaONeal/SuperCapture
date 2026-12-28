@@ -83,6 +83,7 @@ targets:
       - sdk: Carbon.framework
       - sdk: Vision.framework
       - sdk: StoreKit.framework
+      - sdk: ServiceManagement.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: MultipeerConnectivity.framework
 
@@ -143,6 +144,7 @@ targets:
       - sdk: Carbon.framework
       - sdk: Vision.framework
       - sdk: ApplicationServices.framework
+      - sdk: ServiceManagement.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: MultipeerConnectivity.framework
     postBuildScripts:
