@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(StoreKit)
+import StoreKit
+#endif
 import Testing
 @testable import SuperCaptureCore
 
@@ -693,4 +696,68 @@ struct EntitlementEngineTests {
             ) == .proLifetime(hasRedundantActiveSubscription: false)
         )
     }
+
+    @Test("AppStoreRedemptionLink builds Apple Offer Code URLs with trimmed, uppercased, URL-safe codes")
+    func appStoreRedemptionLinkURLs() {
+        #expect(AppStoreRedemptionLink.appStoreID == "6851541943")
+
+        let baseURL = AppStoreRedemptionLink.offerCodeURL()
+        #expect(baseURL.absoluteString == "https://apps.apple.com/redeem?ctx=offercodes&id=6851541943")
+        let baseComponents = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        #expect(baseComponents?.queryItems == [
+            URLQueryItem(name: "ctx", value: "offercodes"),
+            URLQueryItem(name: "id", value: "6851541943")
+        ])
+
+        let whitespaceURL = AppStoreRedemptionLink.offerCodeURL(code: "   \t\n  ")
+        #expect(whitespaceURL == baseURL)
+
+        let codedURL = AppStoreRedemptionLink.offerCodeURL(code: "  sc-launch-2026 \n")
+        #expect(codedURL.absoluteString == "https://apps.apple.com/redeem?ctx=offercodes&id=6851541943&code=SC-LAUNCH-2026")
+        let codedComponents = URLComponents(url: codedURL, resolvingAgainstBaseURL: false)
+        #expect(codedComponents?.queryItems == [
+            URLQueryItem(name: "ctx", value: "offercodes"),
+            URLQueryItem(name: "id", value: "6851541943"),
+            URLQueryItem(name: "code", value: "SC-LAUNCH-2026")
+        ])
+
+        let unsafeURL = AppStoreRedemptionLink.offerCodeURL(code: "a&id=999=b c%20")
+        let unsafeComponents = URLComponents(url: unsafeURL, resolvingAgainstBaseURL: false)
+        #expect(unsafeComponents?.queryItems?.count == 3)
+        #expect(unsafeComponents?.queryItems?.first(where: { $0.name == "id" })?.value == "6851541943")
+        #expect(unsafeComponents?.queryItems?.first(where: { $0.name == "code" })?.value == "A&ID=999=B C%20")
+        #expect(!unsafeURL.absoluteString.contains("&id=999"))
+        #expect(!unsafeURL.absoluteString.contains(" "))
+    }
+
+    #if canImport(StoreKit)
+    @Test("StoreKit2EntitlementService initializes trial state and supports live onStateChanged callback wiring")
+    @MainActor
+    func storeKitServiceInitializationAndCallbacks() {
+        let installDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let service = StoreKit2EntitlementService(fallbackInstallDate: installDate, trialDays: 14)
+
+        let expectedInitial = EntitlementState.trialActive(
+            daysRemaining: 14,
+            expiresAt: installDate.addingTimeInterval(14 * 86_400)
+        )
+        #expect(service.state == expectedInitial)
+        #expect(service.snapshot.originalPurchaseDate == installDate)
+        #expect(service.onStateChanged == nil)
+
+        var observed: [EntitlementState] = []
+        service.onStateChanged = { state in
+            observed.append(state)
+        }
+        #expect(service.onStateChanged != nil)
+
+        let unlocked = EntitlementState.proLifetime(hasRedundantActiveSubscription: false)
+        service.onStateChanged?(unlocked)
+        #expect(observed == [unlocked])
+
+        let finishAndRefreshSignature: (StoreKit2EntitlementService) -> (VerificationResult<Transaction>) async -> EntitlementState? =
+            StoreKit2EntitlementService.finishAndRefresh
+        _ = finishAndRefreshSignature
+    }
+    #endif
 }

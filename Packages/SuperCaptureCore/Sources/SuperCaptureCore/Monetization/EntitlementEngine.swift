@@ -16,6 +16,26 @@ public enum SubscriptionProductID: String, CaseIterable, Codable, Hashable, Send
     }
 }
 
+public enum AppStoreRedemptionLink {
+    public static let appStoreID = "6851541943"
+
+    public static func offerCodeURL(code: String? = nil) -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "apps.apple.com"
+        components.path = "/redeem"
+        var items = [
+            URLQueryItem(name: "ctx", value: "offercodes"),
+            URLQueryItem(name: "id", value: appStoreID)
+        ]
+        if let trimmed = code?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "code", value: trimmed.uppercased()))
+        }
+        components.queryItems = items
+        return components.url!
+    }
+}
+
 public struct EntitlementSnapshot: Codable, Hashable, Sendable {
     public var originalPurchaseDate: Date
     public var hasLifetimePurchase: Bool
@@ -152,6 +172,7 @@ public final class StoreKit2EntitlementService {
     public private(set) var snapshot: EntitlementSnapshot
     public private(set) var state: EntitlementState
     public let trialDays: Int
+    public var onStateChanged: (@MainActor (EntitlementState) -> Void)?
 
     private let fallbackInstallDate: Date
     private var updatesTask: Task<Void, Never>?
@@ -210,17 +231,25 @@ public final class StoreKit2EntitlementService {
         )
         snapshot = updatedSnapshot
         state = EntitlementEvaluator.evaluate(snapshot: updatedSnapshot, now: now, trialDays: trialDays)
+        onStateChanged?(state)
         return state
+    }
+
+    @discardableResult
+    public func finishAndRefresh(verification: VerificationResult<Transaction>) async -> EntitlementState? {
+        guard case let .verified(transaction) = verification else {
+            return nil
+        }
+        await transaction.finish()
+        return await refreshEntitlements()
     }
 
     public func startListening() {
         guard updatesTask == nil else { return }
         updatesTask = Task { [weak self] in
             for await updateResult in Transaction.updates {
-                if case let .verified(transaction) = updateResult {
-                    await transaction.finish()
-                    await self?.refreshEntitlements()
-                }
+                guard let self else { break }
+                await self.finishAndRefresh(verification: updateResult)
             }
         }
     }
@@ -241,14 +270,10 @@ public final class StoreKit2EntitlementService {
         let result = try await product.purchase()
         switch result {
         case let .success(verification):
-            switch verification {
-            case let .verified(transaction):
-                await transaction.finish()
-                let refreshed = await refreshEntitlements()
+            if let refreshed = await finishAndRefresh(verification: verification) {
                 return .purchased(refreshed)
-            case .unverified:
-                return .unverified
             }
+            return .unverified
         case .userCancelled:
             return .userCancelled
         case .pending:

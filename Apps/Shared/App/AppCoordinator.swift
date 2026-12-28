@@ -3,6 +3,7 @@ import Combine
 import CoreGraphics
 import CoreImage
 import Foundation
+import StoreKit
 import SuperCaptureCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -86,6 +87,9 @@ public final class AppCoordinator: ObservableObject {
             directLicenseKeyValid: capabilityProvider.channel == .direct && directValid
         )
         self.entitlementState = EntitlementEvaluator.evaluate(snapshot: initialSnapshot)
+        self.entitlementService.onStateChanged = { [weak self] newState in
+            self?.entitlementState = newState
+        }
 
         self.pinnedWindowController = PinnedWindowController(
             renderer: renderer,
@@ -1509,6 +1513,18 @@ public final class AppCoordinator: ObservableObject {
         }
     }
 
+    public func refreshStoreKitEntitlements() async {
+        entitlementState = await entitlementService.refreshEntitlements()
+    }
+
+    public func handleRedeemedStoreKitTransaction(_ verification: VerificationResult<StoreKit.Transaction>) async -> Bool {
+        guard let refreshed = await entitlementService.finishAndRefresh(verification: verification) else {
+            return false
+        }
+        entitlementState = refreshed
+        return true
+    }
+
     public func activateDirectLicenseKey(_ key: String) -> Bool {
         guard Self.isValidDirectLicenseKey(key) else { return false }
         UserDefaults.standard.set(key.trimmingCharacters(in: .whitespacesAndNewlines), forKey: directLicenseDefaultsKey)
@@ -1751,6 +1767,10 @@ private struct ObservedPaywallHost: View {
             onPurchaseYearly: { await coordinator.purchasePlan(.yearly) },
             onPurchaseLifetime: { await coordinator.purchasePlan(.lifetime) },
             onRestorePurchases: { await coordinator.restoreStoreKitPurchases() },
+            onRefreshEntitlements: { await coordinator.refreshStoreKitEntitlements() },
+            onHandleRedeemedTransaction: { verification in
+                await coordinator.handleRedeemedStoreKitTransaction(verification)
+            },
             onActivateDirectLicense: coordinator.capabilityProvider.channel == .direct
                 ? { key in coordinator.activateDirectLicenseKey(key) }
                 : nil,

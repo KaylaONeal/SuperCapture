@@ -9,6 +9,8 @@ public struct PaywallView: View {
     public let onPurchaseYearly: () async -> Void
     public let onPurchaseLifetime: () async -> Void
     public let onRestorePurchases: () async -> Void
+    public let onRefreshEntitlements: () async -> Void
+    public let onHandleRedeemedTransaction: ((VerificationResult<StoreKit.Transaction>) async -> Bool)?
     public let onActivateDirectLicense: ((String) -> Bool)?
     public let onDismiss: () -> Void
 
@@ -16,9 +18,13 @@ public struct PaywallView: View {
     @State private var selectedPlan: PlanOption = .lifetime
     @State private var hoveredPlan: PlanOption?
     @State private var isPurchasing = false
+    @State private var isShowingOfferCodeRedemption = false
+    @State private var offerCodeFeedback: (ok: Bool, message: String)?
+    #if !DISTRIBUTION_MAS
     @State private var showDirectLicenseInput = false
     @State private var directLicenseKey = ""
     @State private var licenseFeedback: (ok: Bool, message: String)?
+    #endif
 
     private enum PlanOption: Hashable {
         case yearly
@@ -61,6 +67,8 @@ public struct PaywallView: View {
         onPurchaseYearly: @escaping () async -> Void,
         onPurchaseLifetime: @escaping () async -> Void,
         onRestorePurchases: @escaping () async -> Void,
+        onRefreshEntitlements: @escaping () async -> Void = {},
+        onHandleRedeemedTransaction: ((VerificationResult<StoreKit.Transaction>) async -> Bool)? = nil,
         onActivateDirectLicense: ((String) -> Bool)? = nil,
         onDismiss: @escaping () -> Void
     ) {
@@ -69,6 +77,8 @@ public struct PaywallView: View {
         self.onPurchaseYearly = onPurchaseYearly
         self.onPurchaseLifetime = onPurchaseLifetime
         self.onRestorePurchases = onRestorePurchases
+        self.onRefreshEntitlements = onRefreshEntitlements
+        self.onHandleRedeemedTransaction = onHandleRedeemedTransaction
         self.onActivateDirectLicense = onActivateDirectLicense
         self.onDismiss = onDismiss
     }
@@ -115,9 +125,11 @@ public struct PaywallView: View {
                     )
                 }
 
+                #if !DISTRIBUTION_MAS
                 if channel == .direct, let onActivateDirectLicense {
                     directLicenseSection(activate: onActivateDirectLicense)
                 }
+                #endif
 
                 VStack(alignment: .leading, spacing: 10) {
                     Button {
@@ -148,24 +160,38 @@ public struct PaywallView: View {
                     .disabled(isPurchasing)
                     .keyboardShortcut(.defaultAction)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         if channel == .macAppStore {
-                            Button("Restore Purchases") {
-                                Task { await onRestorePurchases() }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-
-                            Text("·")
-                                .foregroundStyle(.tertiary)
-
-                            Button("Manage Subscriptions") {
-                                if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
-                                    NSWorkspace.shared.open(url)
+                            HStack(spacing: 7) {
+                                Button("Restore Purchases") {
+                                    Task { await onRestorePurchases() }
                                 }
+                                .buttonStyle(.plain)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                                Text("·")
+                                    .foregroundStyle(.tertiary)
+
+                                Button("Redeem Offer Code") {
+                                    redeemOfferCode()
+                                }
+                                .buttonStyle(.plain)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                                Text("·")
+                                    .foregroundStyle(.tertiary)
+
+                                Button("Manage Subscriptions") {
+                                    if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
-                            .buttonStyle(.plain)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         } else {
@@ -174,12 +200,22 @@ public struct PaywallView: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        Spacer()
+                        Spacer(minLength: 8)
 
                         Button("Not Now", action: onDismiss)
                             .buttonStyle(.plain)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    if let offerCodeFeedback {
+                        Text(offerCodeFeedback.message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(offerCodeFeedback.ok ? StudioTheme.emerald : StudioTheme.crimson)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Text(legalFootnote)
@@ -193,7 +229,25 @@ public struct PaywallView: View {
         }
         .frame(minWidth: 512, maxWidth: 512, maxHeight: .infinity, alignment: .top)
         .background(StudioTheme.windowCanvas.ignoresSafeArea())
+        .modifier(
+            OfferCodeRedemptionSheetModifier(
+                isEnabled: channel == .macAppStore,
+                isPresented: $isShowingOfferCodeRedemption,
+                onRefreshEntitlements: onRefreshEntitlements,
+                onHandleRedeemedTransaction: onHandleRedeemedTransaction,
+                onFeedback: { offerCodeFeedback = $0 }
+            )
+        )
         .onExitCommand(perform: onDismiss)
+    }
+
+    private func redeemOfferCode() {
+        offerCodeFeedback = nil
+        if #available(macOS 15.0, *) {
+            isShowingOfferCodeRedemption = true
+        } else {
+            NSWorkspace.shared.open(AppStoreRedemptionLink.offerCodeURL())
+        }
     }
 
     private var legalFootnote: String {
@@ -411,6 +465,7 @@ public struct PaywallView: View {
         }
     }
 
+    #if !DISTRIBUTION_MAS
     private func directLicenseSection(activate: @escaping (String) -> Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -454,6 +509,7 @@ public struct PaywallView: View {
         let ok = activate(directLicenseKey)
         licenseFeedback = (ok, ok ? "License activated for Direct Edition." : "Invalid key format (expected SC-PRO-…).")
     }
+    #endif
 
     private var primaryButtonTitle: String {
         switch selectedPlan {
@@ -462,5 +518,64 @@ public struct PaywallView: View {
         case .lifetime:
             return "Unlock Lifetime Pro — $9.99"
         }
+    }
+}
+
+private struct OfferCodeRedemptionSheetModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var isPresented: Bool
+    let onRefreshEntitlements: () async -> Void
+    let onHandleRedeemedTransaction: ((VerificationResult<StoreKit.Transaction>) async -> Bool)?
+    let onFeedback: ((ok: Bool, message: String)?) -> Void
+
+    func body(content: Content) -> some View {
+        if !isEnabled {
+            content
+        } else if #available(macOS 27.0, *) {
+            content.offerCodeRedemption(options: [], isPresented: $isPresented) { result in
+                switch result {
+                case let .success(verification):
+                    Task {
+                        if let onHandleRedeemedTransaction {
+                            let verified = await onHandleRedeemedTransaction(verification)
+                            if verified {
+                                onFeedback((true, "Offer code redeemed. Pro is unlocked."))
+                            } else {
+                                onFeedback((false, "Offer code transaction could not be verified."))
+                            }
+                        } else {
+                            await onRefreshEntitlements()
+                            onFeedback((true, "Offer code redeemed."))
+                        }
+                    }
+                case let .failure(error):
+                    handleError(error)
+                }
+            }
+        } else if #available(macOS 15.0, *) {
+            content.offerCodeRedemption(isPresented: $isPresented) { result in
+                switch result {
+                case .success:
+                    Task {
+                        await onRefreshEntitlements()
+                    }
+                case let .failure(error):
+                    handleError(error)
+                }
+            }
+        } else {
+            content
+        }
+    }
+
+    private func handleError(_ error: any Error) {
+        if case StoreKitError.userCancelled = error {
+            return
+        }
+        if error is CancellationError {
+            return
+        }
+        let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        onFeedback((false, message.isEmpty ? "Could not redeem offer code." : message))
     }
 }
