@@ -80,7 +80,7 @@ for t in tags {
     tx += tw + 12
 }
 
-if let hero = NSImage(contentsOf: root.appendingPathComponent("AppStore/Screenshots/en/01_hero_capture_pin.png"))?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+if let hero = NSImage(contentsOf: root.appendingPathComponent("AppStore/Screenshots/en/01_hero_capture_action_bar.png"))?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
     let previewRect = CGRect(x: 726, y: 120, width: 424, height: 396)
     let path = CGPath(roundedRect: previewRect, cornerWidth: 18, cornerHeight: 18, transform: nil)
     ctx.saveGState()

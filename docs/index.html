@@ -53,8 +53,9 @@
         "featureList": [
           "ScreenCaptureKit region, active window, delayed, fixed-ratio, custom px/dip size, repeat-last, and refresh capture with Display P3 ICC preservation",
           "Non-activating floating reference panels across full-screen Spaces with scroll zoom, Option-scroll opacity, rotate, mirror, crop, grayscale, color invert, thumbnails, image groups, Solo Mode, and editable color cards",
-          "Retained-mode vector annotations (rectangle, rounded rectangle, ellipse, line, polyline, five arrow styles, pencil, marker, dynamic mosaic, Gaussian blur, step counters, zoom lens, outlined text, eraser) with History Replay and lasso free-select",
-          "Offline on-device Apple Vision OCR (English, Chinese, Japanese) and QR/barcode decoding",
+          "Retained-mode vector annotations (rectangle, rounded rectangle, ellipse, line, polyline, five arrow styles, pencil, marker, dynamic mosaic, Gaussian blur, Spotlight focus, step counters, zoom lens, outlined text, eraser), Smart Auto-Redact PII & keys, Backdrop Beautifier frames, History Replay, and lasso free-select",
+          "Optional local LAN & Peer-to-Peer Wi-Fi (AWDL) real-time collaborative whiteboard with 4-digit PIN authentication and encrypted MultipeerConnectivity CRDT sync",
+          "Offline on-device Apple Vision OCR (English, Simplified/Traditional Chinese, Japanese, Korean) and QR/barcode decoding",
           "Lazy pasteboard and File Promises for Finder, Figma, and Slack without temporary file clutter",
           "Two editions: strictly sandboxed Mac App Store build and notarized Direct Full Edition with AXUIElement hierarchy detection, Hot Corners, and supercapture CLI"
         ],
@@ -115,7 +116,7 @@
             "name": "Does SuperCapture upload screenshots or text to the cloud for OCR or QR code decoding?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. SuperCapture runs OCR text extraction (English, Simplified Chinese, Japanese) and QR/barcode decoding strictly on-device using Apple Vision. It contains zero analytics or telemetry and excludes password managers like 1Password, Keychain Access, and Bitwarden from capture history by default."
+              "text": "No. SuperCapture runs OCR text extraction (English, Chinese, Japanese, Korean), Smart Auto-Redact detection, and QR/barcode decoding strictly on-device using Apple Vision. Optional collaborative whiteboards sync peer-to-peer over your local network (LAN/AWDL) with a 4-digit PIN and zero cloud servers. It contains zero analytics or telemetry and excludes password managers like 1Password, Keychain Access, and Bitwarden from capture history by default."
             }
           },
           {

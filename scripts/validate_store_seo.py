@@ -113,6 +113,11 @@ def check_site():
                 f"FAQ count mismatch: jsonld={faq_json_count} visible_en={en_q} visible_zh={zh_q}"
             )
             assert "hreflang" not in text, "index.html must not emit client-JS ?lang= hreflang links"
+        if page == "docs/privacy.html":
+            lowered = text.lower()
+            assert "_scboard._tcp" in lowered and "local network" in lowered and "本地网络" in text, (
+                "docs/privacy.html must disclose optional Local Network / Bonjour _scboard._tcp whiteboard sharing in EN and ZH"
+            )
         print(f"PASS SEO/AEO {page}: canonical={parser.canonicals[0]} jsonld={sorted(types_found)}")
 
     robots = (ROOT / "docs/robots.txt").read_text(encoding="utf-8")
@@ -161,6 +166,7 @@ def check_aso():
         sub = extract_section(text, h_sub)
         promo = extract_section(text, h_promo)
         kw = extract_section(text, h_kw)
+        assert name and sub and promo and kw, f"{rel}: one or more ASO sections are empty"
         assert len(name) <= 30, f"{rel}: name too long ({len(name)}): {name}"
         assert len(sub) <= 30, f"{rel}: subtitle too long ({len(sub)}): {sub}"
         assert len(promo) <= 170, f"{rel}: promo too long ({len(promo)})"

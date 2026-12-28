@@ -82,8 +82,12 @@
       <h2>Direct Edition CLI automation</h2>
       <p>After installing <code>SuperCapture Direct.app</code> in <code>/Applications</code>, call the embedded binary directly or symlink it into <code>/usr/local/bin/supercapture</code>:</p>
       <pre class="code-block">/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --window --pin
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --region 100,100,900,600 --auto-redact --output ~/Desktop/clean.png
 /Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --ocr
 /Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture --whiteboard --transparent</pre>
+
+      <h2>Local Network whiteboard collaboration</h2>
+      <p>Open any Whiteboard in Annotation Studio and click <strong>Collaborate &gt; Start Sharing</strong> to generate a 4-digit session PIN. Nearby Macs running SuperCapture on the same LAN or within Peer-to-Peer Wi-Fi (AWDL) range can join via <strong>Join Shared Whiteboard…</strong>. If macOS prompts for Local Network access, allow SuperCapture in <strong>System Settings &gt; Privacy &amp; Security &gt; Local Network</strong>.</p>
 
       <h2>Trial, subscriptions, and Lifetime unlock</h2>
       <p>SuperCapture includes a 14-day full-featured free trial. Pro Yearly ($3.99/year) and Pro Lifetime ($9.99 one-time) purchases in the Mac App Store edition are managed by Apple StoreKit 2. Use <strong>Restore Purchases</strong> inside SuperCapture Pro settings on any Mac signed into your Apple Account. If you upgrade from Yearly to Lifetime, open <strong>System Settings &gt; Apple Account &gt; Subscriptions</strong> to cancel renewal of your yearly plan.</p>
@@ -110,8 +114,12 @@
       <h2>直装版 CLI 命令行调用</h2>
       <p>将 <code>SuperCapture Direct.app</code> 拖入 <code>/Applications</code> 后，可直接调用内置 CLI：</p>
       <pre class="code-block">/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --window --pin
+/Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --region 100,100,900,600 --auto-redact --output ~/Desktop/clean.png
 /Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture capture --ocr
 /Applications/SuperCapture\ Direct.app/Contents/MacOS/supercapture --whiteboard --transparent</pre>
+
+      <h2>局域网 / 近场实时白板协作</h2>
+      <p>在标注工作台打开白板并点击<strong>协作 &gt; 开始共享</strong>，即可生成 4 位临时 PIN 码。同一局域网或点对点 Wi-Fi（AWDL）范围内的另一台 Mac 可通过菜单栏「加入共享白板…」实时协同标注。如系统弹出本地网络权限提示，请在<strong>系统设置 &gt; 隐私与安全性 &gt; 本地网络</strong>中允许 SuperCapture。</p>
 
       <h2>14 天试用、年付订阅与永久买断</h2>
       <p>下载即享 14 天全功能免费试用。Mac App Store 版的 Pro 年付（$3.99/年）与 Pro 永久买断（$9.99 一次性付费）由 Apple StoreKit 2 结算。更换 Mac 时可在设置中点击「恢复购买」。若已订阅年付后又购买永久买断，请前往<strong>系统设置 &gt; Apple 账户 &gt; 订阅</strong>关闭年付自动续期。</p>
