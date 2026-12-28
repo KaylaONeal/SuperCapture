@@ -123,6 +123,8 @@ public actor CaptureHistoryStore {
 
         try ensureRootDirectory()
 
+        var current = try loadEntriesIfNeeded()
+
         let imageFilename = "\(id.uuidString).png"
         let documentFilename = "\(id.uuidString).json"
         let imageURL = rootDirectory.appendingPathComponent(imageFilename)
@@ -157,7 +159,6 @@ public actor CaptureHistoryStore {
             documentFilename: documentFilename
         )
 
-        var current = try loadEntriesIfNeeded()
         current.removeAll { $0.id == id }
         current.append(summary)
         current.sort(by: Self.newestFirst)
@@ -174,22 +175,18 @@ public actor CaptureHistoryStore {
     }
 
     public func loadOriginalImage(id: UUID) throws -> Data {
-        guard let summary = try loadEntriesIfNeeded().first(where: { $0.id == id }) else {
-            throw CaptureHistoryError.entryNotFound(id)
-        }
-        let imageURL = rootDirectory.appendingPathComponent(summary.imageFilename)
-        guard FileManager.default.fileExists(atPath: imageURL.path) else {
+        guard let summary = try loadEntriesIfNeeded().first(where: { $0.id == id }),
+              let imageURL = safeChildURL(filename: summary.imageFilename),
+              FileManager.default.fileExists(atPath: imageURL.path) else {
             throw CaptureHistoryError.entryNotFound(id)
         }
         return try Data(contentsOf: imageURL)
     }
 
     public func loadSidecar(id: UUID) throws -> CaptureHistorySidecar {
-        guard let summary = try loadEntriesIfNeeded().first(where: { $0.id == id }) else {
-            throw CaptureHistoryError.entryNotFound(id)
-        }
-        let sidecarURL = rootDirectory.appendingPathComponent(summary.documentFilename)
-        guard FileManager.default.fileExists(atPath: sidecarURL.path) else {
+        guard let summary = try loadEntriesIfNeeded().first(where: { $0.id == id }),
+              let sidecarURL = safeChildURL(filename: summary.documentFilename),
+              FileManager.default.fileExists(atPath: sidecarURL.path) else {
             throw CaptureHistoryError.entryNotFound(id)
         }
         let data = try Data(contentsOf: sidecarURL)
@@ -203,7 +200,8 @@ public actor CaptureHistoryStore {
         presentation: CanvasPresentation
     ) throws -> HistoryEntrySummary {
         var current = try loadEntriesIfNeeded()
-        guard let index = current.firstIndex(where: { $0.id == id }) else {
+        guard let index = current.firstIndex(where: { $0.id == id }),
+              let sidecarURL = safeChildURL(filename: current[index].documentFilename) else {
             throw CaptureHistoryError.entryNotFound(id)
         }
 
@@ -211,7 +209,6 @@ public actor CaptureHistoryStore {
         sidecar.nodes = nodes
         sidecar.presentation = presentation
 
-        let sidecarURL = rootDirectory.appendingPathComponent(current[index].documentFilename)
         let sidecarData = try makeEncoder().encode(sidecar)
         try sidecarData.write(to: sidecarURL, options: .atomic)
 
@@ -244,13 +241,17 @@ public actor CaptureHistoryStore {
     }
 
     public func purgeAll() throws {
-        let current = try loadEntriesIfNeeded()
-        for entry in current {
-            removeFiles(for: entry)
-        }
-        entries = []
-        if FileManager.default.fileExists(atPath: rootDirectory.path) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: rootDirectory.path) {
+            if let contents = try? fm.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil) {
+                for url in contents where url.lastPathComponent != Self.indexFilename {
+                    try? fm.removeItem(at: url)
+                }
+            }
+            entries = []
             try persistIndex()
+        } else {
+            entries = []
         }
     }
 
@@ -294,14 +295,74 @@ public actor CaptureHistoryStore {
         }
         let indexURL = rootDirectory.appendingPathComponent(Self.indexFilename)
         guard FileManager.default.fileExists(atPath: indexURL.path) else {
-            entries = []
+            let rebuilt = rebuildIndexFromSidecars()
+            entries = rebuilt
+            return rebuilt
+        }
+        do {
+            let data = try Data(contentsOf: indexURL)
+            var decoded = try makeDecoder().decode([HistoryEntrySummary].self, from: data)
+                .filter { safeChildURL(filename: $0.imageFilename) != nil && safeChildURL(filename: $0.documentFilename) != nil }
+            decoded.sort(by: Self.newestFirst)
+            entries = decoded
+            return decoded
+        } catch {
+            let rebuilt = rebuildIndexFromSidecars()
+            entries = rebuilt
+            try? persistIndex()
+            return rebuilt
+        }
+    }
+
+    private func rebuildIndexFromSidecars() -> [HistoryEntrySummary] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil) else {
             return []
         }
-        let data = try Data(contentsOf: indexURL)
-        var decoded = try makeDecoder().decode([HistoryEntrySummary].self, from: data)
-        decoded.sort(by: Self.newestFirst)
-        entries = decoded
-        return decoded
+        let decoder = makeDecoder()
+        var recovered: [HistoryEntrySummary] = []
+        for url in urls where url.pathExtension.lowercased() == "json" && url.lastPathComponent != Self.indexFilename {
+            guard let data = try? Data(contentsOf: url),
+                  let sidecar = try? decoder.decode(CaptureHistorySidecar.self, from: data) else {
+                continue
+            }
+            let imageFilename = "\(sidecar.id.uuidString).png"
+            let documentFilename = url.lastPathComponent
+            let imageURL = rootDirectory.appendingPathComponent(imageFilename)
+            guard fm.fileExists(atPath: imageURL.path) else { continue }
+            recovered.append(
+                HistoryEntrySummary(
+                    id: sidecar.id,
+                    createdAt: sidecar.createdAt,
+                    logicalSize: sidecar.logicalSize,
+                    scaleFactor: sidecar.scaleFactor,
+                    colorGamut: sidecar.colorGamut,
+                    ownerBundleID: sidecar.ownerBundleID,
+                    windowTitle: sidecar.windowTitle,
+                    annotationCount: sidecar.nodes.count,
+                    imageFilename: imageFilename,
+                    documentFilename: documentFilename
+                )
+            )
+        }
+        recovered.sort(by: Self.newestFirst)
+        return recovered
+    }
+
+    private func safeChildURL(filename: String) -> URL? {
+        guard !filename.isEmpty,
+              !filename.contains("/"),
+              !filename.contains("\\"),
+              !filename.contains(".."),
+              filename != ".",
+              filename != Self.indexFilename else {
+            return nil
+        }
+        let candidate = rootDirectory.appendingPathComponent(filename).standardizedFileURL
+        let rootPath = rootDirectory.standardizedFileURL.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard candidate.path.hasPrefix(prefix) else { return nil }
+        return candidate
     }
 
     private func persistIndex() throws {
@@ -319,10 +380,12 @@ public actor CaptureHistoryStore {
 
     private func removeFiles(for summary: HistoryEntrySummary) {
         let fileManager = FileManager.default
-        let imageURL = rootDirectory.appendingPathComponent(summary.imageFilename)
-        let sidecarURL = rootDirectory.appendingPathComponent(summary.documentFilename)
-        try? fileManager.removeItem(at: imageURL)
-        try? fileManager.removeItem(at: sidecarURL)
+        if let imageURL = safeChildURL(filename: summary.imageFilename) {
+            try? fileManager.removeItem(at: imageURL)
+        }
+        if let sidecarURL = safeChildURL(filename: summary.documentFilename) {
+            try? fileManager.removeItem(at: sidecarURL)
+        }
     }
 
     private func makeEncoder() -> JSONEncoder {

@@ -57,14 +57,15 @@ actor VisionWarmupCoordinator {
     }
 
     func isWarmed(for recognitionLanguages: [String]) -> Bool {
-        if case .warmed = states[recognitionLanguages] {
+        if case .warmed = states[normalizedKey(recognitionLanguages)] {
             return true
         }
         return false
     }
 
     func prewarm(recognitionLanguages: [String]) async {
-        switch states[recognitionLanguages] {
+        let key = normalizedKey(recognitionLanguages)
+        switch states[key] {
         case .warmed:
             return
         case let .warming(existing):
@@ -74,28 +75,32 @@ actor VisionWarmupCoordinator {
             let work = performWarmup
             let task = Task(priority: .utility) { [weak self] in
                 let succeeded = await work(recognitionLanguages)
-                await self?.finishWarmup(for: recognitionLanguages, succeeded: succeeded)
+                await self?.finishWarmup(for: key, succeeded: succeeded)
             }
-            states[recognitionLanguages] = .warming(task)
+            states[key] = .warming(task)
             await task.value
         }
     }
 
     func awaitInFlightIfNeeded(for recognitionLanguages: [String]) async {
-        if case let .warming(task) = states[recognitionLanguages] {
+        if case let .warming(task) = states[normalizedKey(recognitionLanguages)] {
             await task.value
         }
     }
 
     func markWarmed(for recognitionLanguages: [String]) {
-        states[recognitionLanguages] = .warmed
+        states[normalizedKey(recognitionLanguages)] = .warmed
     }
 
-    private func finishWarmup(for recognitionLanguages: [String], succeeded: Bool) {
+    private func normalizedKey(_ languages: [String]) -> [String] {
+        Array(Set(languages)).sorted()
+    }
+
+    private func finishWarmup(for key: [String], succeeded: Bool) {
         if succeeded {
-            states[recognitionLanguages] = .warmed
-        } else if case .warming = states[recognitionLanguages] {
-            states.removeValue(forKey: recognitionLanguages)
+            states[key] = .warmed
+        } else if case .warming = states[key] {
+            states.removeValue(forKey: key)
         }
     }
 
@@ -160,8 +165,20 @@ actor VisionWarmupCoordinator {
     }
 }
 
+public struct OCRMatchedSubstring: Codable, Hashable, Sendable {
+    public let text: String
+    public let kind: SensitiveEntityKind
+    public let normalizedBoundingBox: PointRect
+
+    public init(text: String, kind: SensitiveEntityKind, normalizedBoundingBox: PointRect) {
+        self.text = text
+        self.kind = kind
+        self.normalizedBoundingBox = normalizedBoundingBox
+    }
+}
+
 public struct VisionAnalyzer: Sendable {
-    public static let defaultRecognitionLanguages = ["zh-Hans", "en-US", "ja-JP"]
+    public static let defaultRecognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
 
     private let warmupCoordinator: VisionWarmupCoordinator
 
@@ -185,7 +202,9 @@ public struct VisionAnalyzer: Sendable {
         from image: CGImage,
         recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
     ) async throws -> OCRResult {
+        try Task.checkCancellation()
         await warmupCoordinator.awaitInFlightIfNeeded(for: recognitionLanguages)
+        try Task.checkCancellation()
 
         let result: OCRResult = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -213,6 +232,14 @@ public struct VisionAnalyzer: Sendable {
                         )
                     }
 
+                    blocks.sort { lhs, rhs in
+                        let lineTolerance = max(0.012, min(lhs.normalizedBoundingBox.size.height, rhs.normalizedBoundingBox.size.height) * 0.5)
+                        if abs(lhs.normalizedBoundingBox.minY - rhs.normalizedBoundingBox.minY) > lineTolerance {
+                            return lhs.normalizedBoundingBox.minY < rhs.normalizedBoundingBox.minY
+                        }
+                        return lhs.normalizedBoundingBox.minX < rhs.normalizedBoundingBox.minX
+                    }
+
                     let fullText = blocks.map(\.text).joined(separator: "\n")
                     continuation.resume(returning: OCRResult(fullText: fullText, blocks: blocks))
                 } catch {
@@ -223,6 +250,58 @@ public struct VisionAnalyzer: Sendable {
 
         await warmupCoordinator.markWarmed(for: recognitionLanguages)
         return result
+    }
+
+    public func detectSensitiveRegions(
+        in image: CGImage,
+        recognitionLanguages: [String] = VisionAnalyzer.defaultRecognitionLanguages
+    ) async throws -> [OCRMatchedSubstring] {
+        try Task.checkCancellation()
+        await warmupCoordinator.awaitInFlightIfNeeded(for: recognitionLanguages)
+        try Task.checkCancellation()
+
+        let matches: [OCRMatchedSubstring] = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = false
+                request.recognitionLanguages = recognitionLanguages
+
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                do {
+                    try handler.perform([request])
+                    let observations = request.results ?? []
+                    var found: [OCRMatchedSubstring] = []
+
+                    for observation in observations {
+                        guard let candidate = observation.topCandidates(1).first else { continue }
+                        let detected = SmartRedactor.detectMatches(in: candidate.string)
+                        for match in detected {
+                            let rect: CGRect
+                            if let box = try? candidate.boundingBox(for: match.range) {
+                                rect = box.boundingBox
+                            } else {
+                                rect = observation.boundingBox
+                            }
+                            found.append(
+                                OCRMatchedSubstring(
+                                    text: match.matchedText,
+                                    kind: match.kind,
+                                    normalizedBoundingBox: Self.topLeftNormalizedRect(from: rect)
+                                )
+                            )
+                        }
+                    }
+
+                    continuation.resume(returning: found)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        await warmupCoordinator.markWarmed(for: recognitionLanguages)
+        return matches
     }
 
     public func decodeBarcodes(from image: CGImage) async throws -> [DecodedBarcode] {

@@ -107,6 +107,7 @@ public struct SelectionState: Codable, Hashable, Sendable {
     public var targetChainIndex: Int
     public var isSuperSnipActive: Bool
     public var isDragging: Bool
+    public var hasCustomSelection: Bool
 
     public init(
         rect: PointRect = .zero,
@@ -118,7 +119,8 @@ public struct SelectionState: Codable, Hashable, Sendable {
         targetChain: [DetectedTarget] = [],
         targetChainIndex: Int = 0,
         isSuperSnipActive: Bool = false,
-        isDragging: Bool = false
+        isDragging: Bool = false,
+        hasCustomSelection: Bool = false
     ) {
         self.rect = rect
         self.anchorPoint = anchorPoint
@@ -130,6 +132,7 @@ public struct SelectionState: Codable, Hashable, Sendable {
         self.targetChainIndex = targetChainIndex
         self.isSuperSnipActive = isSuperSnipActive
         self.isDragging = isDragging
+        self.hasCustomSelection = hasCustomSelection
     }
 
     public func formattedDimensions(scale: ScaleFactor) -> String {
@@ -259,6 +262,7 @@ public enum CaptureSessionReducer {
             selection.targetChainIndex = nextIndex
             let chosen = selection.targetChain[nextIndex]
             selection.activeTarget = chosen
+            selection.hasCustomSelection = false
             selection.rect = DisplayCoordinateSpace.clamped(chosen.frame, to: state.display.logicalFrame)
             state.phase = .selecting(selection)
             return .none
@@ -268,6 +272,7 @@ public enum CaptureSessionReducer {
             selection.cursorPoint = point
             selection.anchorPoint = point
             selection.isDragging = true
+            selection.hasCustomSelection = true
             selection.activeTarget = nil
             selection.rect = PointRect(origin: point, size: .zero)
             state.phase = .selecting(selection)
@@ -280,12 +285,12 @@ public enum CaptureSessionReducer {
                 return .none
             }
             selection.cursorPoint = point
-            let raw = DisplayCoordinateSpace.constrainedRect(
+            let clamped = constrainedRectWithinBounds(
                 anchor: anchor,
                 current: point,
-                constraint: selection.aspectRatio
+                constraint: selection.aspectRatio,
+                bounds: state.display.logicalFrame
             )
-            let clamped = DisplayCoordinateSpace.clamped(raw, to: state.display.logicalFrame)
             selection.rect = DisplayCoordinateSpace.pixelAligned(clamped, scale: state.display.scaleFactor)
             state.phase = .selecting(selection)
             return .none
@@ -294,6 +299,9 @@ public enum CaptureSessionReducer {
             guard case var .selecting(selection) = state.phase else { return .none }
             selection.isDragging = false
             selection.anchorPoint = nil
+            if selection.rect.isEmpty {
+                selection.hasCustomSelection = false
+            }
             state.phase = .selecting(selection)
             return .none
 
@@ -311,13 +319,13 @@ public enum CaptureSessionReducer {
             )
             selection.cursorPoint = clampedPoint
             if selection.isDragging, let anchor = selection.anchorPoint {
-                let raw = DisplayCoordinateSpace.constrainedRect(
-                    anchor: anchor,
-                    current: clampedPoint,
-                    constraint: selection.aspectRatio
-                )
                 selection.rect = DisplayCoordinateSpace.pixelAligned(
-                    DisplayCoordinateSpace.clamped(raw, to: state.display.logicalFrame),
+                    constrainedRectWithinBounds(
+                        anchor: anchor,
+                        current: clampedPoint,
+                        constraint: selection.aspectRatio,
+                        bounds: state.display.logicalFrame
+                    ),
                     scale: state.display.scaleFactor
                 )
             } else {
@@ -341,6 +349,7 @@ public enum CaptureSessionReducer {
             let clampedY = min(max(movedOrigin.y, bounds.minY), max(bounds.minY, bounds.maxY - selection.rect.size.height))
             selection.rect = PointRect(origin: DisplayPoint(x: clampedX, y: clampedY), size: selection.rect.size)
             selection.activeTarget = nil
+            selection.hasCustomSelection = true
             state.phase = .selecting(selection)
             return .none
 
@@ -376,6 +385,7 @@ public enum CaptureSessionReducer {
             guard case var .selecting(selection) = state.phase else { return .none }
             selection.isSuperSnipActive.toggle()
             if selection.isSuperSnipActive {
+                selection.hasCustomSelection = false
                 refreshHoverTarget(&selection, at: selection.cursorPoint, state: state)
             }
             state.phase = .selecting(selection)
@@ -406,6 +416,7 @@ public enum CaptureSessionReducer {
             )
             selection.activeTarget = nil
             selection.isDragging = false
+            selection.hasCustomSelection = true
             state.phase = .selecting(selection)
             return .none
 
@@ -416,7 +427,7 @@ public enum CaptureSessionReducer {
             guard !selection.rect.isEmpty else {
                 throw DomainError.emptySelection
             }
-            let target = selection.activeTarget
+            let target = selection.hasCustomSelection ? nil : selection.activeTarget
             let kind: CaptureKind = target?.kind ?? .region
             let metadata = CaptureSourceMetadata(
                 captureKind: kind,
@@ -442,6 +453,11 @@ public enum CaptureSessionReducer {
         case let .repeatLastCapture(now):
             guard let lastConfig = state.lastCaptureConfig else {
                 throw DomainError.emptySelection
+            }
+            if lastConfig.mode == .whiteboard || lastConfig.mode == .transparentWhiteboard {
+                var immediate = lastConfig
+                immediate.delaySeconds = 0
+                return try startCapture(&state, config: immediate, now: now)
             }
             let metadata: CaptureSourceMetadata
             if let prior = state.lastSourceMetadata {
@@ -499,25 +515,29 @@ public enum CaptureSessionReducer {
         config: CaptureConfig,
         now: Date
     ) throws -> CaptureSessionEffect {
-        state.activeConfig = config
         if config.delaySeconds > 0 {
+            state.activeConfig = config
             state.phase = .countdown(remainingSeconds: config.delaySeconds, pendingConfig: config)
             return .startCountdownTimer(seconds: config.delaySeconds)
         }
 
         switch config.mode {
         case .region, .superSnip:
+            state.activeConfig = config
+            let initialRect = config.targetRect ?? .zero
             let selection = SelectionState(
-                rect: config.targetRect ?? .zero,
+                rect: initialRect,
                 cursorPoint: DisplayPoint(x: state.display.logicalFrame.midX, y: state.display.logicalFrame.midY),
                 unit: config.preferredUnit,
                 aspectRatio: config.aspectRatio,
-                isSuperSnipActive: config.mode == .superSnip
+                isSuperSnipActive: config.mode == .superSnip,
+                hasCustomSelection: !initialRect.isEmpty
             )
             state.phase = .selecting(selection)
             return .none
 
         case .activeWindow:
+            state.activeConfig = config
             let windowTarget = state.detectedTargets.first(where: { $0.kind == .window })
                 ?? state.detectedTargets.first
             let rect = windowTarget.map { DisplayCoordinateSpace.clamped($0.frame, to: state.display.logicalFrame) }
@@ -541,6 +561,7 @@ public enum CaptureSessionReducer {
             return .requestScreenCapture(metadata)
 
         case .whiteboard, .transparentWhiteboard:
+            state.activeConfig = config
             let isTransparent = config.mode == .transparentWhiteboard
             let metadata = CaptureSourceMetadata(
                 captureKind: .whiteboard,
@@ -571,6 +592,7 @@ public enum CaptureSessionReducer {
             guard let metadata = config.refreshMetadata ?? state.lastSourceMetadata else {
                 throw DomainError.emptySelection
             }
+            state.activeConfig = config
             return try reduce(&state, action: .refreshCapture(metadata: metadata, now: now))
         }
     }
@@ -580,6 +602,9 @@ public enum CaptureSessionReducer {
         at point: DisplayPoint,
         state: CaptureSessionState
     ) {
+        if selection.hasCustomSelection {
+            return
+        }
         let includeElements = DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: state.channel)
         var chain: [DetectedTarget] = []
         for target in state.detectedTargets {
@@ -605,19 +630,53 @@ public enum CaptureSessionReducer {
         }
     }
 
+    private static func constrainedRectWithinBounds(
+        anchor: DisplayPoint,
+        current: DisplayPoint,
+        constraint: AspectRatioConstraint,
+        bounds: PointRect
+    ) -> PointRect {
+        let clampedCurrent = DisplayPoint(
+            x: min(max(current.x, bounds.minX), bounds.maxX),
+            y: min(max(current.y, bounds.minY), bounds.maxY)
+        )
+        let raw = DisplayCoordinateSpace.constrainedRect(
+            anchor: anchor,
+            current: clampedCurrent,
+            constraint: constraint
+        )
+        guard let ratio = constraint.ratio else {
+            return DisplayCoordinateSpace.clamped(raw, to: bounds)
+        }
+        let dirX = clampedCurrent.x < anchor.x ? -1.0 : 1.0
+        let dirY = clampedCurrent.y < anchor.y ? -1.0 : 1.0
+        let maxAvailW = dirX < 0 ? max(0, anchor.x - bounds.minX) : max(0, bounds.maxX - anchor.x)
+        let maxAvailH = dirY < 0 ? max(0, anchor.y - bounds.minY) : max(0, bounds.maxY - anchor.y)
+        var w = min(raw.size.width, maxAvailW)
+        var h = w / ratio
+        if h > maxAvailH {
+            h = maxAvailH
+            w = h * ratio
+        }
+        return PointRect(x: anchor.x, y: anchor.y, width: dirX * w, height: dirY * h)
+    }
+
     private static func applyAspectRatioToRect(
         _ selection: inout SelectionState,
         bounds: PointRect,
         scale: ScaleFactor
     ) {
         guard !selection.rect.isEmpty, let ratio = selection.aspectRatio.ratio else { return }
-        let width = selection.rect.size.width
-        let height = width / ratio
+        let maxAvailW = max(0, bounds.maxX - selection.rect.origin.x)
+        let maxAvailH = max(0, bounds.maxY - selection.rect.origin.y)
+        var width = min(selection.rect.size.width, maxAvailW)
+        var height = width / ratio
+        if height > maxAvailH {
+            height = maxAvailH
+            width = height * ratio
+        }
         let adjusted = PointRect(origin: selection.rect.origin, size: DisplaySize(width: width, height: height))
-        selection.rect = DisplayCoordinateSpace.pixelAligned(
-            DisplayCoordinateSpace.clamped(adjusted, to: bounds),
-            scale: scale
-        )
+        selection.rect = DisplayCoordinateSpace.pixelAligned(adjusted, scale: scale)
     }
 
     private static func gamut(for display: DisplayDescriptor) -> ColorGamut {

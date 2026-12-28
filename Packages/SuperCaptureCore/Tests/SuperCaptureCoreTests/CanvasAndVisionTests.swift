@@ -766,18 +766,24 @@ struct CanvasAndVisionTests {
             #expect(sel.targetChain.map(\.id) == ["win-42", "toolbar", "btn-save"])
             #expect(sel.activeTarget?.id == "btn-save")
             #expect(sel.rect == buttonTarget.frame)
+        } else {
+            Issue.record("Expected selecting phase after hover")
         }
 
         _ = try CaptureSessionReducer.reduce(&state, action: .cycleTarget(step: -1))
         if case let .selecting(sel) = state.phase {
             #expect(sel.activeTarget?.id == "toolbar")
             #expect(sel.rect == toolbarTarget.frame)
+        } else {
+            Issue.record("Expected selecting phase after first cycleTarget")
         }
 
         _ = try CaptureSessionReducer.reduce(&state, action: .cycleTarget(step: -1))
         if case let .selecting(sel) = state.phase {
             #expect(sel.activeTarget?.id == "win-42")
             #expect(sel.rect == windowTarget.frame)
+        } else {
+            Issue.record("Expected selecting phase after second cycleTarget")
         }
 
         _ = try CaptureSessionReducer.reduce(&state, action: .applyCustomSize("800x400"))
@@ -785,30 +791,39 @@ struct CanvasAndVisionTests {
             #expect(abs(sel.rect.size.width - 400) < 0.001)
             #expect(abs(sel.rect.size.height - 200) < 0.001)
             #expect(sel.formattedDimensions(scale: .retina2x) == "800 × 400 px")
+        } else {
+            Issue.record("Expected selecting phase after applyCustomSize")
         }
 
         _ = try CaptureSessionReducer.reduce(&state, action: .toggleUnit)
         if case let .selecting(sel) = state.phase {
             #expect(sel.unit == .points)
             #expect(sel.formattedDimensions(scale: .retina2x) == "400 × 200 dip")
+        } else {
+            Issue.record("Expected selecting phase after toggleUnit")
         }
 
         _ = try CaptureSessionReducer.reduce(&state, action: .toggleFixedAspectRatio(.square))
         if case let .selecting(sel) = state.phase {
             #expect(sel.aspectRatio == .square)
             #expect(abs(sel.rect.size.width - sel.rect.size.height) < 0.001)
+        } else {
+            Issue.record("Expected selecting phase after toggleFixedAspectRatio")
         }
 
         let originBeforeNudge: DisplayPoint
         if case let .selecting(sel) = state.phase {
             originBeforeNudge = sel.rect.origin
         } else {
+            Issue.record("Expected selecting phase before nudgeSelection")
             originBeforeNudge = .zero
         }
         _ = try CaptureSessionReducer.reduce(&state, action: .nudgeSelection(dxPixels: 1, dyPixels: -2))
         if case let .selecting(sel) = state.phase {
             #expect(abs(sel.rect.origin.x - (originBeforeNudge.x + 0.5)) < 0.001)
             #expect(abs(sel.rect.origin.y - (originBeforeNudge.y - 1.0)) < 0.001)
+        } else {
+            Issue.record("Expected selecting phase after nudgeSelection")
         }
 
         let t1 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -859,6 +874,8 @@ struct CanvasAndVisionTests {
         if case let .selecting(masSel) = masState.phase {
             #expect(masSel.targetChain.map(\.id) == ["win-42"])
             #expect(masSel.activeTarget?.kind == .window)
+        } else {
+            Issue.record("Expected selecting phase in MAS hover check")
         }
 
         let wbEffect = try CaptureSessionReducer.reduce(

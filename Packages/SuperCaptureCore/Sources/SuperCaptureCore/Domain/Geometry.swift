@@ -29,6 +29,23 @@ public struct ScaleFactor: Codable, Hashable, Sendable {
     private init(unchecked value: Double) {
         self.rawValue = value
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case rawValue
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let value = try container.decode(Double.self, forKey: .rawValue)
+        guard value.isFinite, value > 0, value <= 16.0 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .rawValue,
+                in: container,
+                debugDescription: "ScaleFactor must be finite and in (0, 16]."
+            )
+        }
+        self.rawValue = value
+    }
 }
 
 public enum DomainError: Error, Equatable, Sendable {
@@ -61,8 +78,19 @@ public struct DisplaySize: Codable, Hashable, Sendable {
     public static let zero = DisplaySize(width: 0, height: 0)
 
     public init(width: Double, height: Double) {
-        self.width = max(0, width)
-        self.height = max(0, height)
+        self.width = width.isFinite ? max(0, width) : 0
+        self.height = height.isFinite ? max(0, height) : 0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case width, height
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let w = try container.decode(Double.self, forKey: .width)
+        let h = try container.decode(Double.self, forKey: .height)
+        self.init(width: w, height: h)
     }
 
     public var cgSize: CGSize { CGSize(width: width, height: height) }
@@ -110,11 +138,13 @@ public struct PointRect: Codable, Hashable, Sendable {
     }
 
     public func insetBy(dx: Double, dy: Double) -> PointRect {
-        PointRect(
-            x: origin.x + dx,
-            y: origin.y + dy,
-            width: max(0, size.width - 2 * dx),
-            height: max(0, size.height - 2 * dy)
+        let clampedDX = dx > 0 ? min(dx, size.width / 2) : dx
+        let clampedDY = dy > 0 ? min(dy, size.height / 2) : dy
+        return PointRect(
+            x: origin.x + clampedDX,
+            y: origin.y + clampedDY,
+            width: max(0, size.width - 2 * clampedDX),
+            height: max(0, size.height - 2 * clampedDY)
         )
     }
 }
@@ -140,6 +170,17 @@ public struct PixelSize: Codable, Hashable, Sendable {
     public init(width: Int, height: Int) {
         self.width = max(0, width)
         self.height = max(0, height)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case width, height
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let w = try container.decode(Int.self, forKey: .width)
+        let h = try container.decode(Int.self, forKey: .height)
+        self.init(width: w, height: h)
     }
 
     public var cgSize: CGSize { CGSize(width: width, height: height) }
@@ -232,10 +273,11 @@ public enum DisplayCoordinateSpace {
     public static func toPixelRect(_ rect: PointRect, relativeTo displayOrigin: DisplayPoint = .zero, scale: ScaleFactor) -> PixelRect {
         let localX = rect.origin.x - displayOrigin.x
         let localY = rect.origin.y - displayOrigin.y
-        let pxX = Int((localX * scale.rawValue).rounded(.down))
-        let pxY = Int((localY * scale.rawValue).rounded(.down))
-        let pxMaxX = Int(((localX + rect.size.width) * scale.rawValue).rounded(.up))
-        let pxMaxY = Int(((localY + rect.size.height) * scale.rawValue).rounded(.up))
+        let eps = 1e-9
+        let pxX = Int((localX * scale.rawValue + eps).rounded(.down))
+        let pxY = Int((localY * scale.rawValue + eps).rounded(.down))
+        let pxMaxX = Int(((localX + rect.size.width) * scale.rawValue - eps).rounded(.up))
+        let pxMaxY = Int(((localY + rect.size.height) * scale.rawValue - eps).rounded(.up))
         return PixelRect(x: pxX, y: pxY, width: max(0, pxMaxX - pxX), height: max(0, pxMaxY - pxY))
     }
 
@@ -249,11 +291,11 @@ public enum DisplayCoordinateSpace {
     }
 
     public static func pixelAligned(_ rect: PointRect, scale: ScaleFactor) -> PointRect {
-        let step = 1.0 / scale.rawValue
-        let minX = (rect.minX / step).rounded() * step
-        let minY = (rect.minY / step).rounded() * step
-        let maxX = (rect.maxX / step).rounded() * step
-        let maxY = (rect.maxY / step).rounded() * step
+        let s = scale.rawValue
+        let minX = (rect.minX * s).rounded() / s
+        let minY = (rect.minY * s).rounded() / s
+        let maxX = (rect.maxX * s).rounded() / s
+        let maxY = (rect.maxY * s).rounded() / s
         return PointRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
     }
 
@@ -317,17 +359,30 @@ public enum DisplayCoordinateSpace {
         unit: SizeUnit,
         scale: ScaleFactor
     ) throws -> DisplaySize {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var effectiveUnit = unit
+        let lowered = trimmed.lowercased()
+        if lowered.hasSuffix("px") {
+            effectiveUnit = .pixels
+            trimmed = String(trimmed.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lowered.hasSuffix("dip") {
+            effectiveUnit = .points
+            trimmed = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lowered.hasSuffix("pt") {
+            effectiveUnit = .points
+            trimmed = String(trimmed.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let separators = CharacterSet(charactersIn: "xX×*, ")
         let tokens = trimmed.components(separatedBy: separators).filter { !$0.isEmpty }
         guard tokens.count == 2,
               let rawW = Double(tokens[0]),
               let rawH = Double(tokens[1]),
               rawW > 0, rawH > 0,
-              rawW.isFinite, rawH.isFinite else {
+              rawW.isFinite, rawH.isFinite,
+              rawW <= 32_768, rawH <= 32_768 else {
             throw DomainError.invalidSizeExpression(input)
         }
-        switch unit {
+        switch effectiveUnit {
         case .points:
             return DisplaySize(width: rawW, height: rawH)
         case .pixels:

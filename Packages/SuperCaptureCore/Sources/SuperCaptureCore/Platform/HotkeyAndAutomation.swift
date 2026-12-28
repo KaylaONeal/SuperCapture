@@ -383,7 +383,7 @@ public enum FilenameTemplateRenderer {
     }
 
     private static func formatDateToken(_ token: String, date: Date, timeZone: TimeZone) -> String {
-        let allowedChars = CharacterSet(charactersIn: "yMdHmsS-_.")
+        let allowedChars = CharacterSet(charactersIn: "yMdHmsSa-_. ")
         let tokenChars = CharacterSet(charactersIn: token)
         let hasDateLetter = token.contains { "yMdHms".contains($0) }
         guard !token.isEmpty, hasDateLetter, allowedChars.isSuperset(of: tokenChars) else {
@@ -416,18 +416,29 @@ public enum FilenameTemplateRenderer {
         while cleaned.contains("..") {
             cleaned = cleaned.replacingOccurrences(of: "..", with: "-")
         }
-
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-
         while cleaned.contains("--") {
             cleaned = cleaned.replacingOccurrences(of: "--", with: "-")
         }
 
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "- "))
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".-"))
+        cleaned = cleaned.trimmingCharacters(in: trimSet)
 
-        if cleaned.count > 200 {
-            cleaned = String(cleaned.prefix(200)).trimmingCharacters(in: CharacterSet(charactersIn: "- ."))
+        if cleaned.utf8.count > 200 {
+            var truncated = ""
+            var byteCount = 0
+            for ch in cleaned {
+                let chBytes = ch.utf8.count
+                if byteCount + chBytes > 200 { break }
+                truncated.append(ch)
+                byteCount += chBytes
+            }
+            cleaned = truncated.trimmingCharacters(in: trimSet)
         }
+
+        while cleaned.contains("..") {
+            cleaned = cleaned.replacingOccurrences(of: "..", with: "-")
+        }
+        cleaned = cleaned.trimmingCharacters(in: trimSet)
 
         return cleaned.isEmpty ? "SuperCapture" : cleaned
     }
@@ -446,6 +457,7 @@ public struct CLICaptureOptions: Equatable, Hashable, Sendable {
     public var pinResult: Bool
     public var runOCR: Bool
     public var scanQR: Bool
+    public var autoRedact: Bool
     public var outputPath: String?
 
     public init(
@@ -455,6 +467,7 @@ public struct CLICaptureOptions: Equatable, Hashable, Sendable {
         pinResult: Bool = false,
         runOCR: Bool = false,
         scanQR: Bool = false,
+        autoRedact: Bool = false,
         outputPath: String? = nil
     ) {
         self.target = target
@@ -463,6 +476,7 @@ public struct CLICaptureOptions: Equatable, Hashable, Sendable {
         self.pinResult = pinResult
         self.runOCR = runOCR
         self.scanQR = scanQR
+        self.autoRedact = autoRedact
         self.outputPath = outputPath
     }
 }
@@ -480,6 +494,7 @@ public enum CLIParseError: Error, Equatable, Sendable {
     case emptyArguments
     case unknownFlag(String)
     case missingValue(flag: String)
+    case invalidFlagValue(flag: String, value: String)
     case invalidRegion(String)
     case invalidDelay(String)
     case conflictingFlags(String, String)
@@ -531,34 +546,43 @@ public enum CLICommandParser {
             let (flag, inlineValue) = splitFlag(token)
 
             switch flag {
-            case "--help":
+            case "--help", "-h":
+                try rejectInlineValue(flag: flag, inlineValue: inlineValue)
                 try setMode(&mode, to: .help, flag: "--help")
                 index += 1
 
-            case "--version":
+            case "--version", "-v":
+                try rejectInlineValue(flag: flag, inlineValue: inlineValue)
                 try setMode(&mode, to: .version, flag: "--version")
                 index += 1
 
             case "--repeat":
+                try rejectInlineValue(flag: flag, inlineValue: inlineValue)
                 try setMode(&mode, to: .repeatLast, flag: "--repeat")
                 index += 1
 
             case "--history":
+                try rejectInlineValue(flag: flag, inlineValue: inlineValue)
                 try setMode(&mode, to: .history, flag: "--history")
                 index += 1
 
             case "--whiteboard":
+                try rejectInlineValue(flag: flag, inlineValue: inlineValue)
                 try setMode(&mode, to: .whiteboard, flag: "--whiteboard")
                 index += 1
 
             case "--transparent":
+                let enabled = try parseBooleanFlag(flag: "--transparent", inlineValue: inlineValue)
                 if mode != .none && mode != .whiteboard {
                     throw CLIParseError.conflictingFlags(mode.flagName, "--transparent")
                 }
-                transparentWhiteboard = true
+                transparentWhiteboard = enabled
                 index += 1
 
             case "--region":
+                if transparentWhiteboard {
+                    throw CLIParseError.conflictingFlags("--transparent", "--region")
+                }
                 try requireCaptureMode(&mode, flag: "--region")
                 if hasExplicitTarget {
                     throw CLIParseError.conflictingFlags(explicitTargetFlag, "--region")
@@ -570,6 +594,10 @@ public enum CLICommandParser {
                 explicitTargetFlag = "--region"
 
             case "--window":
+                try rejectInlineValue(flag: "--window", inlineValue: inlineValue)
+                if transparentWhiteboard {
+                    throw CLIParseError.conflictingFlags("--transparent", "--window")
+                }
                 try requireCaptureMode(&mode, flag: "--window")
                 if hasExplicitTarget {
                     throw CLIParseError.conflictingFlags(explicitTargetFlag, "--window")
@@ -589,22 +617,27 @@ public enum CLICommandParser {
 
             case "--cursor":
                 try requireCaptureMode(&mode, flag: "--cursor")
-                captureOptions.includeCursor = true
+                captureOptions.includeCursor = try parseBooleanFlag(flag: "--cursor", inlineValue: inlineValue)
                 index += 1
 
             case "--pin":
                 try requireCaptureMode(&mode, flag: "--pin")
-                captureOptions.pinResult = true
+                captureOptions.pinResult = try parseBooleanFlag(flag: "--pin", inlineValue: inlineValue)
                 index += 1
 
             case "--ocr":
                 try requireCaptureMode(&mode, flag: "--ocr")
-                captureOptions.runOCR = true
+                captureOptions.runOCR = try parseBooleanFlag(flag: "--ocr", inlineValue: inlineValue)
                 index += 1
 
             case "--qr":
                 try requireCaptureMode(&mode, flag: "--qr")
-                captureOptions.scanQR = true
+                captureOptions.scanQR = try parseBooleanFlag(flag: "--qr", inlineValue: inlineValue)
+                index += 1
+
+            case "--auto-redact":
+                try requireCaptureMode(&mode, flag: "--auto-redact")
+                captureOptions.autoRedact = try parseBooleanFlag(flag: "--auto-redact", inlineValue: inlineValue)
                 index += 1
 
             case "--output":
@@ -696,6 +729,24 @@ public enum CLICommandParser {
         return value
     }
 
+    private static func rejectInlineValue(flag: String, inlineValue: String?) throws {
+        if let inlineValue {
+            throw CLIParseError.invalidFlagValue(flag: flag, value: inlineValue)
+        }
+    }
+
+    private static func parseBooleanFlag(flag: String, inlineValue: String?) throws -> Bool {
+        guard let inlineValue else { return true }
+        switch inlineValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "yes", "on":
+            return true
+        case "0", "false", "no", "off":
+            return false
+        default:
+            throw CLIParseError.invalidFlagValue(flag: flag, value: inlineValue)
+        }
+    }
+
     private static func parseRegion(_ raw: String) throws -> PointRect {
         let parts = raw.split(separator: ",", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -706,7 +757,8 @@ public enum CLICommandParser {
               let w = Double(parts[2]),
               let h = Double(parts[3]),
               x.isFinite, y.isFinite, w.isFinite, h.isFinite,
-              w > 0, h > 0 else {
+              abs(x) <= 1_000_000, abs(y) <= 1_000_000,
+              w > 0, h > 0, w <= 32_768, h <= 32_768 else {
             throw CLIParseError.invalidRegion(raw)
         }
         return PointRect(x: x, y: y, width: w, height: h)

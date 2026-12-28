@@ -100,9 +100,23 @@ public struct PinItem: Identifiable, Codable, Hashable, Sendable {
     public var effectiveDisplaySize: DisplaySize {
         switch thumbnailMode {
         case .none:
-            return DisplaySize(width: frame.size.width * zoom, height: frame.size.height * zoom)
+            var baseWidth = frame.size.width
+            var baseHeight = frame.size.height
+            if case let .image(_, logicalSize, scaleFactor, _, _, presentation) = content,
+               let crop = presentation.cropRect, !crop.isEmpty,
+               logicalSize.width > 0, logicalSize.height > 0 {
+                let croppedLogical = DisplayCoordinateSpace.toDisplaySize(crop.size, scale: scaleFactor)
+                if croppedLogical.width > 0, croppedLogical.height > 0 {
+                    baseWidth = croppedLogical.width
+                    baseHeight = croppedLogical.height
+                }
+            }
+            if rotationQuarterTurns % 2 == 1 {
+                swap(&baseWidth, &baseHeight)
+            }
+            return DisplaySize(width: baseWidth * zoom, height: baseHeight * zoom)
         case let .fixed(size), let .free(size):
-            return size
+            return DisplaySize(width: max(24, size.width), height: max(24, size.height))
         }
     }
 
@@ -176,10 +190,25 @@ public struct PinWorkspaceState: Codable, Hashable, Sendable {
             resolvedGroups.insert(PinGroup(id: defaultGroupID, name: "Default", isVisible: true, accentHex: "#2E7CF6"), at: 0)
         }
         self.groups = resolvedGroups
-        self.pins = pins
-        let validIDs = Set(pins.map(\.id))
+        let validGroupIDs = Set(resolvedGroups.map(\.id))
+        let sanitizedPins = pins.map { pin -> PinItem in
+            var copy = pin
+            if !validGroupIDs.contains(copy.groupID) {
+                copy.groupID = defaultGroupID
+            }
+            copy.zoom = PinItem.clampedZoom(copy.zoom)
+            copy.opacity = PinItem.clampedOpacity(copy.opacity)
+            copy.rotationQuarterTurns = PinItem.normalizedQuarterTurns(copy.rotationQuarterTurns)
+            return copy
+        }
+        self.pins = sanitizedPins
+        let validIDs = Set(sanitizedPins.map(\.id))
         self.selectedPinIDs = selectedPinIDs.intersection(validIDs)
-        self.soloSnapshot = soloSnapshot
+        if let soloSnapshot, validIDs.contains(soloSnapshot.soloPinID) {
+            self.soloSnapshot = soloSnapshot
+        } else {
+            self.soloSnapshot = nil
+        }
     }
 
     public var activeSoloPinID: UUID? {
@@ -232,6 +261,9 @@ public enum PinWorkspaceAction: Hashable, Sendable {
     case deleteGroup(id: UUID, movePinsToDefault: Bool)
     case movePins(ids: Set<UUID>, toGroup: UUID)
     case toggleGroupVisibility(id: UUID)
+    case setPinVisibility(id: UUID, isVisible: Bool)
+    case setAllVisible(Bool)
+    case disableAllClickThrough
     case toggleSolo(pinID: UUID)
     case selectPins(Set<UUID>)
     case togglePinSelection(UUID)
@@ -255,6 +287,20 @@ public enum PinWorkspaceReducer {
             if !state.groups.contains(where: { $0.id == pin.groupID }) {
                 pin.groupID = state.defaultGroupID
             }
+            pin.zoom = PinItem.clampedZoom(pin.zoom)
+            pin.opacity = PinItem.clampedOpacity(pin.opacity)
+            pin.rotationQuarterTurns = PinItem.normalizedQuarterTurns(pin.rotationQuarterTurns)
+            if var snapshot = state.soloSnapshot, snapshot.soloPinID != pin.id {
+                var updatedPrior = snapshot.priorPinVisibility
+                updatedPrior[pin.id] = pin.isVisible
+                snapshot = SoloSnapshot(
+                    soloPinID: snapshot.soloPinID,
+                    priorPinVisibility: updatedPrior,
+                    priorGroupVisibility: snapshot.priorGroupVisibility
+                )
+                state.soloSnapshot = snapshot
+                pin.isVisible = false
+            }
             if let existingIndex = state.pins.firstIndex(where: { $0.id == pin.id }) {
                 state.pins[existingIndex] = pin
             } else {
@@ -265,11 +311,13 @@ public enum PinWorkspaceReducer {
             removePins(ids, in: &state)
 
         case let .movePin(id, origin):
+            guard origin.x.isFinite, origin.y.isFinite else { return }
             mutatePin(id, in: &state) { pin in
                 pin.frame.origin = origin
             }
 
         case let .resizePin(id, size):
+            guard size.width.isFinite, size.height.isFinite else { return }
             mutatePin(id, in: &state) { pin in
                 pin.frame.size = DisplaySize(width: max(1, size.width), height: max(1, size.height))
             }
@@ -285,6 +333,7 @@ public enum PinWorkspaceReducer {
             }
 
         case let .adjustOpacity(ids, delta):
+            guard delta.isFinite else { return }
             mutatePins(ids, in: &state) { pin in
                 pin.opacity = PinItem.clampedOpacity(pin.opacity + delta)
             }
@@ -405,6 +454,11 @@ public enum PinWorkspaceReducer {
                 for index in state.pins.indices where state.pins[index].groupID == id {
                     state.pins[index].groupID = state.defaultGroupID
                 }
+                if let soloID = state.soloSnapshot?.soloPinID,
+                   state.pin(id: soloID)?.groupID == state.defaultGroupID,
+                   let defaultIdx = state.groups.firstIndex(where: { $0.id == state.defaultGroupID }) {
+                    state.groups[defaultIdx].isVisible = true
+                }
             } else {
                 let idsInGroup = Set(state.pins.filter { $0.groupID == id }.map(\.id))
                 removePins(idsInGroup, in: &state)
@@ -416,10 +470,38 @@ public enum PinWorkspaceReducer {
             mutatePins(ids, in: &state) { pin in
                 pin.groupID = toGroup
             }
+            if let soloID = state.soloSnapshot?.soloPinID, ids.contains(soloID),
+               let groupIndex = state.groups.firstIndex(where: { $0.id == toGroup }) {
+                state.groups[groupIndex].isVisible = true
+            }
 
         case let .toggleGroupVisibility(id):
             guard let index = state.groups.firstIndex(where: { $0.id == id }) else { return }
+            if let soloID = state.soloSnapshot?.soloPinID,
+               state.pin(id: soloID)?.groupID == id,
+               state.groups[index].isVisible {
+                return
+            }
             state.groups[index].isVisible.toggle()
+
+        case let .setPinVisibility(id, isVisible):
+            mutatePin(id, in: &state) { pin in
+                pin.isVisible = isVisible
+            }
+
+        case let .setAllVisible(visible):
+            state.soloSnapshot = nil
+            for index in state.groups.indices {
+                state.groups[index].isVisible = visible
+            }
+            for index in state.pins.indices {
+                state.pins[index].isVisible = visible
+            }
+
+        case .disableAllClickThrough:
+            for index in state.pins.indices {
+                state.pins[index].isClickThrough = false
+            }
 
         case let .toggleSolo(pinID):
             handleToggleSolo(pinID: pinID, in: &state)
@@ -492,9 +574,7 @@ public enum PinWorkspaceReducer {
 
     private static func restoreVisibility(from snapshot: SoloSnapshot, in state: inout PinWorkspaceState) {
         for index in state.pins.indices {
-            if let wasVisible = snapshot.priorPinVisibility[state.pins[index].id] {
-                state.pins[index].isVisible = wasVisible
-            }
+            state.pins[index].isVisible = snapshot.priorPinVisibility[state.pins[index].id] ?? true
         }
         for index in state.groups.indices {
             if let wasVisible = snapshot.priorGroupVisibility[state.groups[index].id] {

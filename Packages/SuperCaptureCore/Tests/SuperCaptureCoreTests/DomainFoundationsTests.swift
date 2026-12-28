@@ -63,6 +63,14 @@ struct DomainFoundationsTests {
         #expect(srgb.alpha == 0.8)
         #expect(srgb.red >= p3.red)
 
+        let inGamutP3 = ManagedColor(red: 0.65, green: 0.42, blue: 0.30, alpha: 0.8, gamut: .displayP3)
+        let roundTrip = inGamutP3.converted(to: .sRGB).converted(to: .displayP3)
+        #expect(roundTrip.gamut == .displayP3)
+        #expect(abs(roundTrip.red - inGamutP3.red) < 0.01)
+        #expect(abs(roundTrip.green - inGamutP3.green) < 0.01)
+        #expect(abs(roundTrip.blue - inGamutP3.blue) < 0.01)
+        #expect(roundTrip.alpha == inGamutP3.alpha)
+
         let parsed = ManagedColor(hex: "#2E7CF6", gamut: .sRGB)
         #expect(parsed?.hexString == "#2E7CF6")
     }

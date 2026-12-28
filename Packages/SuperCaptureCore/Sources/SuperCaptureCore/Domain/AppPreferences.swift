@@ -40,6 +40,22 @@ public struct MagnifierConfig: Codable, Hashable, Sendable {
         self.showCrosshair = showCrosshair
         self.showCoordinates = showCoordinates
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case isHidden, shape, zoomFactor, colorFormat, showCrosshair, showCoordinates
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            isHidden: try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false,
+            shape: try c.decodeIfPresent(MagnifierShape.self, forKey: .shape) ?? .roundedSquare,
+            zoomFactor: try c.decodeIfPresent(Int.self, forKey: .zoomFactor) ?? 8,
+            colorFormat: try c.decodeIfPresent(ColorReadoutFormat.self, forKey: .colorFormat) ?? .hex,
+            showCrosshair: try c.decodeIfPresent(Bool.self, forKey: .showCrosshair) ?? true,
+            showCoordinates: try c.decodeIfPresent(Bool.self, forKey: .showCoordinates) ?? true
+        )
+    }
 }
 
 public enum TrayClickAction: String, Codable, Hashable, Sendable, CaseIterable {
@@ -84,6 +100,34 @@ public struct TrayMouseBindings: Codable, Hashable, Sendable {
         self.rightClick = rightClick
         self.middleClick = middleClick
         self.optionLeftClick = optionLeftClick
+    }
+
+    public var hasMenuAccess: Bool {
+        leftClick == .openMenu
+            || rightClick == .openMenu
+            || middleClick == .openMenu
+            || optionLeftClick == .openMenu
+    }
+
+    public var ensuringMenuReachable: TrayMouseBindings {
+        if hasMenuAccess { return self }
+        var copy = self
+        copy.rightClick = .openMenu
+        return copy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case leftClick, rightClick, middleClick, optionLeftClick
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            leftClick: try c.decodeIfPresent(TrayClickAction.self, forKey: .leftClick) ?? .openMenu,
+            rightClick: try c.decodeIfPresent(TrayClickAction.self, forKey: .rightClick) ?? .captureRegion,
+            middleClick: try c.decodeIfPresent(TrayClickAction.self, forKey: .middleClick) ?? .pinClipboard,
+            optionLeftClick: try c.decodeIfPresent(TrayClickAction.self, forKey: .optionLeftClick) ?? .repeatLastCapture
+        )
     }
 }
 
@@ -182,6 +226,31 @@ public struct AutoSaveConfig: Codable, Hashable, Sendable {
         self.historyMaxEntries = max(10, historyMaxEntries)
         self.privacyExcludedBundleIDs = privacyExcludedBundleIDs
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case autoSaveEnabled, directoryBookmark, fallbackDirectoryPath, filenameTemplate, format,
+             jpegQuality, defaultIncludeShadow, defaultCornerRadius, defaultIncludeCursor,
+             historyRetentionDays, historyMaxEntries, privacyExcludedBundleIDs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AutoSaveConfig()
+        self.init(
+            autoSaveEnabled: try c.decodeIfPresent(Bool.self, forKey: .autoSaveEnabled) ?? defaults.autoSaveEnabled,
+            directoryBookmark: try c.decodeIfPresent(Data.self, forKey: .directoryBookmark),
+            fallbackDirectoryPath: try c.decodeIfPresent(String.self, forKey: .fallbackDirectoryPath),
+            filenameTemplate: try c.decodeIfPresent(String.self, forKey: .filenameTemplate) ?? defaults.filenameTemplate,
+            format: try c.decodeIfPresent(ExportImageFormat.self, forKey: .format) ?? defaults.format,
+            jpegQuality: try c.decodeIfPresent(Double.self, forKey: .jpegQuality) ?? defaults.jpegQuality,
+            defaultIncludeShadow: try c.decodeIfPresent(Bool.self, forKey: .defaultIncludeShadow) ?? defaults.defaultIncludeShadow,
+            defaultCornerRadius: try c.decodeIfPresent(Double.self, forKey: .defaultCornerRadius) ?? defaults.defaultCornerRadius,
+            defaultIncludeCursor: try c.decodeIfPresent(Bool.self, forKey: .defaultIncludeCursor) ?? defaults.defaultIncludeCursor,
+            historyRetentionDays: try c.decodeIfPresent(Int.self, forKey: .historyRetentionDays) ?? defaults.historyRetentionDays,
+            historyMaxEntries: try c.decodeIfPresent(Int.self, forKey: .historyMaxEntries) ?? defaults.historyMaxEntries,
+            privacyExcludedBundleIDs: try c.decodeIfPresent(Set<String>.self, forKey: .privacyExcludedBundleIDs) ?? defaults.privacyExcludedBundleIDs
+        )
+    }
 }
 
 public enum HotkeyAction: String, Codable, Hashable, Sendable, CaseIterable {
@@ -257,6 +326,30 @@ public struct AppPreferences: Codable, Hashable, Sendable {
         self.delaySeconds = max(1, min(delaySeconds, 30))
         self.quickSaveOnCopy = quickSaveOnCopy
         self.sendToAppBundleIDs = sendToAppBundleIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case appearance, preferredUnit, magnifier, trayMouseBindings, autoSave, palette,
+             hotkeys, ignoredHotkeyBundleIDs, hotCorners, delaySeconds, quickSaveOnCopy, sendToAppBundleIDs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AppPreferences()
+        self.init(
+            appearance: try c.decodeIfPresent(AppearanceMode.self, forKey: .appearance) ?? defaults.appearance,
+            preferredUnit: try c.decodeIfPresent(SizeUnit.self, forKey: .preferredUnit) ?? defaults.preferredUnit,
+            magnifier: try c.decodeIfPresent(MagnifierConfig.self, forKey: .magnifier) ?? defaults.magnifier,
+            trayMouseBindings: try c.decodeIfPresent(TrayMouseBindings.self, forKey: .trayMouseBindings) ?? defaults.trayMouseBindings,
+            autoSave: try c.decodeIfPresent(AutoSaveConfig.self, forKey: .autoSave) ?? defaults.autoSave,
+            palette: try c.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? defaults.palette,
+            hotkeys: try c.decodeIfPresent([HotkeyAction: KeyCombo].self, forKey: .hotkeys) ?? defaults.hotkeys,
+            ignoredHotkeyBundleIDs: try c.decodeIfPresent(Set<String>.self, forKey: .ignoredHotkeyBundleIDs) ?? defaults.ignoredHotkeyBundleIDs,
+            hotCorners: try c.decodeIfPresent([HotCornerPosition: HotCornerAction].self, forKey: .hotCorners) ?? defaults.hotCorners,
+            delaySeconds: try c.decodeIfPresent(Int.self, forKey: .delaySeconds) ?? defaults.delaySeconds,
+            quickSaveOnCopy: try c.decodeIfPresent(Bool.self, forKey: .quickSaveOnCopy) ?? defaults.quickSaveOnCopy,
+            sendToAppBundleIDs: try c.decodeIfPresent([String].self, forKey: .sendToAppBundleIDs) ?? defaults.sendToAppBundleIDs
+        )
     }
 
     public static let defaultHotkeys: [HotkeyAction: KeyCombo] = [

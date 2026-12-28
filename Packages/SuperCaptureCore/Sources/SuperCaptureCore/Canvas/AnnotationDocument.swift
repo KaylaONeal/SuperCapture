@@ -146,9 +146,29 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
         var inserted = node
         let nextZ = (next.nodes.map(\.zIndex).max() ?? -1) + 1
         inserted.zIndex = max(inserted.zIndex, nextZ)
-        next.nodes.append(inserted)
+        if let existingIndex = next.nodes.firstIndex(where: { $0.id == inserted.id }) {
+            next.nodes[existingIndex] = inserted
+        } else {
+            next.nodes.append(inserted)
+        }
         commit(next)
         return inserted.id
+    }
+
+    @discardableResult
+    public mutating func recolorNodes(ids: Set<UUID>, color: ManagedColor) -> Bool {
+        guard !ids.isEmpty else { return false }
+        var next = document
+        var changed = false
+        for index in next.nodes.indices where ids.contains(next.nodes[index].id) {
+            let updated = next.nodes[index].geometry.recolored(with: color)
+            if updated != next.nodes[index].geometry {
+                next.nodes[index].geometry = updated
+                changed = true
+            }
+        }
+        guard changed else { return false }
+        return commit(next)
     }
 
     @discardableResult
@@ -273,6 +293,22 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
                 for nodeIndex in snapshot.nodes.indices {
                     snapshot.nodes[nodeIndex].geometry = snapshot.nodes[nodeIndex].geometry.translated(dx: dx, dy: dy)
                 }
+                snapshot.sourceMetadata.sourceRect.origin = DisplayPoint(
+                    x: snapshot.sourceMetadata.sourceRect.origin.x - dx,
+                    y: snapshot.sourceMetadata.sourceRect.origin.y - dy
+                )
+                if let crop = snapshot.presentation.cropRect {
+                    let s = snapshot.scaleFactor.rawValue
+                    let pxDX = Int((dx * s).rounded())
+                    let pxDY = Int((dy * s).rounded())
+                    let newBounds = DisplayCoordinateSpace.toPixelSize(newLogicalSize, scale: snapshot.scaleFactor)
+                    let minX = min(max(0, crop.origin.x + pxDX), newBounds.width)
+                    let minY = min(max(0, crop.origin.y + pxDY), newBounds.height)
+                    let maxX = min(max(minX, crop.origin.x + crop.size.width + pxDX), newBounds.width)
+                    let maxY = min(max(minY, crop.origin.y + crop.size.height + pxDY), newBounds.height)
+                    let rebasedCrop = PixelRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    snapshot.presentation.cropRect = rebasedCrop.isEmpty ? nil : rebasedCrop
+                }
             }
             snapshot.logicalSize = newLogicalSize
             snapshot.sourceMetadata.sourceRect.size = newLogicalSize
@@ -285,11 +321,15 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
         let current = document
         guard remote != current else { return false }
 
-        let currentByID = Dictionary(uniqueKeysWithValues: current.nodes.map { ($0.id, $0) })
-        let remoteByID = Dictionary(uniqueKeysWithValues: remote.nodes.map { ($0.id, $0) })
+        let currentByID = Dictionary(current.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let remoteByID = Dictionary(remote.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
 
-        let addedOrUpdated: [AnnotationNode] = remote.nodes.filter { node in
-            currentByID[node.id] != node
+        let newlyAddedRemoteNodes: [AnnotationNode] = remote.nodes.filter { currentByID[$0.id] == nil }
+        let updatedExistingRemoteNodes: [AnnotationNode] = remote.nodes.filter { node in
+            if let existing = currentByID[node.id] {
+                return existing != node
+            }
+            return false
         }
         let removedIDs = Set(currentByID.keys).subtracting(remoteByID.keys)
         let presentationChanged = remote.presentation != current.presentation
@@ -303,11 +343,16 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
             if !removedIDs.isEmpty {
                 snapshot.nodes.removeAll { removedIDs.contains($0.id) }
             }
-            for remoteNode in addedOrUpdated {
+            for remoteNode in newlyAddedRemoteNodes {
                 if let existingIndex = snapshot.nodes.firstIndex(where: { $0.id == remoteNode.id }) {
                     snapshot.nodes[existingIndex] = remoteNode
                 } else {
                     snapshot.nodes.append(remoteNode)
+                }
+            }
+            for remoteNode in updatedExistingRemoteNodes {
+                if let existingIndex = snapshot.nodes.firstIndex(where: { $0.id == remoteNode.id }) {
+                    snapshot.nodes[existingIndex] = remoteNode
                 }
             }
             if presentationChanged {
@@ -405,12 +450,22 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
         let local = rotate(point, around: center, radians: -node.rotationRadians)
 
         switch node.geometry {
-        case let .rectangle(rect, _, style, _):
+        case let .rectangle(rect, _, style, fillColor):
             let pad = tolerance + style.lineWidth / 2
-            return rect.insetBy(dx: -pad, dy: -pad).contains(local)
-        case let .ellipse(rect, style, _):
+            let inOuter = rect.insetBy(dx: -pad, dy: -pad).contains(local)
+            guard inOuter else { return false }
+            if fillColor != nil || rect.size.width <= pad * 2.5 || rect.size.height <= pad * 2.5 {
+                return true
+            }
+            let inner = rect.insetBy(dx: pad, dy: pad)
+            return !inner.contains(local)
+        case let .ellipse(rect, style, fillColor):
             let pad = tolerance + style.lineWidth / 2
-            return ellipseContains(local, rect: rect, padding: pad)
+            guard ellipseContains(local, rect: rect, padding: pad) else { return false }
+            if fillColor != nil || rect.size.width <= pad * 2.5 || rect.size.height <= pad * 2.5 {
+                return true
+            }
+            return !ellipseContains(local, rect: rect, padding: -pad)
         case let .line(start, end, style):
             return distanceToSegment(point: local, start: start, end: end) <= tolerance + style.lineWidth / 2
         case let .arrow(start, end, _, style):
@@ -418,7 +473,7 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
             return distanceToSegment(point: local, start: start, end: end) <= headReach
         case let .lineStrip(points, style), let .pencil(points, style):
             return polylineContains(local, points: points, threshold: tolerance + style.lineWidth / 2)
-        case let .marker(region, _), let .mosaic(region, _), let .blur(region, _), let .eraser(region):
+        case let .marker(region, _), let .mosaic(region, _), let .blur(region, _), let .spotlight(region, _), let .eraser(region):
             return maskedRegionContains(local, region: region, tolerance: tolerance)
         case .text:
             return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(local)

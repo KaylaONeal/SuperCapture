@@ -13,6 +13,7 @@ public enum CanvasRenderError: Error, Equatable, Sendable {
 }
 
 private final class SendableCIContextBox: @unchecked Sendable {
+    static let shared = SendableCIContextBox()
     let context: CIContext
 
     init() {
@@ -21,10 +22,14 @@ private final class SendableCIContextBox: @unchecked Sendable {
 }
 
 public struct CanvasRenderer: Sendable {
+    public static let maxCanvasDimension = 16_384
+    private static let displayP3ColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     private let ciContextBox: SendableCIContextBox
 
     public init() {
-        self.ciContextBox = SendableCIContextBox()
+        self.ciContextBox = SendableCIContextBox.shared
     }
 
     public func render(
@@ -44,7 +49,9 @@ public struct CanvasRenderer: Sendable {
             throw CanvasRenderError.invalidCanvasSize(.zero)
         }
 
-        guard pixelSize.width > 0, pixelSize.height > 0 else {
+        guard pixelSize.width > 0, pixelSize.height > 0,
+              pixelSize.width <= Self.maxCanvasDimension,
+              pixelSize.height <= Self.maxCanvasDimension else {
             throw CanvasRenderError.invalidCanvasSize(pixelSize)
         }
 
@@ -68,7 +75,25 @@ public struct CanvasRenderer: Sendable {
         annotationContext.translateBy(x: 0, y: CGFloat(pixelSize.height))
         annotationContext.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
 
-        for node in document.orderedNodes {
+        let ordered = document.orderedNodes
+        var spotlightRegions: [(region: MaskedRegionGeometry, dimOpacity: Double)] = []
+        for node in ordered {
+            if case let .spotlight(region, dimOpacity) = node.geometry {
+                spotlightRegions.append((region, min(max(dimOpacity * node.opacity, 0.05), 0.92)))
+            }
+        }
+        if !spotlightRegions.isEmpty {
+            let maxDim = spotlightRegions.map(\.dimOpacity).max() ?? 0.58
+            drawSpotlightMask(
+                regions: spotlightRegions.map(\.region),
+                dimOpacity: maxDim,
+                logicalSize: logicalSize,
+                context: annotationContext
+            )
+        }
+
+        for node in ordered {
+            if case .spotlight = node.geometry { continue }
             try drawNode(
                 node,
                 into: annotationContext,
@@ -127,7 +152,8 @@ public struct CanvasRenderer: Sendable {
     public func encode(
         _ image: CGImage,
         format: ExportImageFormat,
-        quality: Double = 0.92
+        quality: Double = 0.92,
+        scaleFactor: ScaleFactor = .standard
     ) throws -> Data {
         let clampedQuality = min(max(quality, 0.1), 1.0)
         let targetImage: CGImage
@@ -147,7 +173,18 @@ public struct CanvasRenderer: Sendable {
             throw CanvasRenderError.encodingFailed(format)
         }
 
-        var properties: [CFString: Any] = [:]
+        let dpi = 72.0 * scaleFactor.rawValue
+        var properties: [CFString: Any] = [
+            kCGImagePropertyDPIWidth: dpi,
+            kCGImagePropertyDPIHeight: dpi
+        ]
+        if format == .png {
+            let pixelsPerMeter = Int((dpi / 0.0254).rounded())
+            properties[kCGImagePropertyPNGDictionary] = [
+                kCGImagePropertyPNGXPixelsPerMeter: pixelsPerMeter,
+                kCGImagePropertyPNGYPixelsPerMeter: pixelsPerMeter
+            ]
+        }
         if format == .jpeg || format == .heic {
             properties[kCGImageDestinationLossyCompressionQuality] = clampedQuality
         }
@@ -200,8 +237,17 @@ public struct CanvasRenderer: Sendable {
     }
 
     private static func cgColorSpace(for gamut: ColorGamut) -> CGColorSpace {
-        let name = gamut == .displayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB
-        return CGColorSpace(name: name) ?? CGColorSpaceCreateDeviceRGB()
+        gamut == .displayP3 ? displayP3ColorSpace : sRGBColorSpace
+    }
+
+    private static func isOpaqueImage(_ image: CGImage?) -> Bool {
+        guard let alpha = image?.alphaInfo else { return false }
+        switch alpha {
+        case .none, .noneSkipLast, .noneSkipFirst:
+            return true
+        default:
+            return false
+        }
     }
 
     private func makeBitmapContext(
@@ -246,12 +292,15 @@ public struct CanvasRenderer: Sendable {
                 drawAlphaBackground(presentation.alphaBackground, in: fullRect, scale: scale, colorSpace: colorSpace, context: ctx)
             }
         case .none:
+            let baseIsOpaque = Self.isOpaqueImage(baseImage)
             switch presentation.alphaBackground {
             case let .solid(color):
-                ctx.setFillColor(color.cgColor)
-                ctx.fill(fullRect)
+                if !baseIsOpaque {
+                    ctx.setFillColor(color.cgColor)
+                    ctx.fill(fullRect)
+                }
             case .checkerboard:
-                if !forExport {
+                if !forExport && !baseIsOpaque {
                     drawAlphaBackground(.checkerboard, in: fullRect, scale: scale, colorSpace: colorSpace, context: ctx)
                 }
             case .transparent:
@@ -338,24 +387,32 @@ public struct CanvasRenderer: Sendable {
                 pixelSize: pixelSize,
                 colorSpace: colorSpace
             )
-            let filtered = try applyFilter(
+            let pixelScale = max(2.0, blockSize * scale)
+            let roi = try applyROIFilter(
                 named: "CIPixellate",
                 parameters: [
-                    kCIInputScaleKey: max(2.0, blockSize * scale),
+                    kCIInputScaleKey: pixelScale,
                     kCIInputCenterKey: CIVector(x: 0, y: 0)
                 ],
                 to: snapshot,
+                regionBounds: bounds,
+                rotationRadians: node.rotationRadians,
+                marginPixels: ceil(pixelScale * 2.0) + 4,
+                pixelSize: pixelSize,
+                scale: scale,
                 colorSpace: colorSpace
             )
-            drawMaskedFilteredImage(
-                filtered,
-                region: region,
-                rotationRadians: node.rotationRadians,
-                rotationCenter: center,
-                opacity: node.opacity,
-                logicalSize: logicalSize,
-                context: ctx
-            )
+            if let roi {
+                drawMaskedFilteredImage(
+                    roi.image,
+                    inLogicalRect: roi.logicalRect,
+                    region: region,
+                    rotationRadians: node.rotationRadians,
+                    rotationCenter: center,
+                    opacity: node.opacity,
+                    context: ctx
+                )
+            }
             return
 
         case let .blur(region, radius):
@@ -365,21 +422,29 @@ public struct CanvasRenderer: Sendable {
                 pixelSize: pixelSize,
                 colorSpace: colorSpace
             )
-            let filtered = try applyFilter(
+            let pixelRadius = max(1.0, radius * scale)
+            let roi = try applyROIFilter(
                 named: "CIGaussianBlur",
-                parameters: [kCIInputRadiusKey: max(1.0, radius * scale)],
+                parameters: [kCIInputRadiusKey: pixelRadius],
                 to: snapshot,
+                regionBounds: bounds,
+                rotationRadians: node.rotationRadians,
+                marginPixels: ceil(pixelRadius * 3.0) + 4,
+                pixelSize: pixelSize,
+                scale: scale,
                 colorSpace: colorSpace
             )
-            drawMaskedFilteredImage(
-                filtered,
-                region: region,
-                rotationRadians: node.rotationRadians,
-                rotationCenter: center,
-                opacity: node.opacity,
-                logicalSize: logicalSize,
-                context: ctx
-            )
+            if let roi {
+                drawMaskedFilteredImage(
+                    roi.image,
+                    inLogicalRect: roi.logicalRect,
+                    region: region,
+                    rotationRadians: node.rotationRadians,
+                    rotationCenter: center,
+                    opacity: node.opacity,
+                    context: ctx
+                )
+            }
             return
 
         case let .magnify(lensCenter, radius, zoomFactor, borderColor):
@@ -473,7 +538,7 @@ public struct CanvasRenderer: Sendable {
         case let .counter(badgeCenter, number, radius, fillColor, textColor):
             drawCounterBadge(center: badgeCenter, number: number, radius: radius, fillColor: fillColor, textColor: textColor, context: ctx)
 
-        case .mosaic, .blur, .magnify, .eraser:
+        case .mosaic, .blur, .spotlight, .magnify, .eraser:
             break
         }
 
@@ -549,11 +614,14 @@ public struct CanvasRenderer: Sendable {
             drawOpenArrowHead(tip: end, ux: ux, uy: uy, px: px, py: py, headLen: headLen, headHalfW: headHalfW, style: style, context: context)
 
         case .singleFilled:
-            let shaftEnd = CGPoint(x: end.x - ux * headLen * 0.72, y: end.y - uy * headLen * 0.72)
-            applyStrokeStyle(style, lineJoin: .round, context: context)
-            context.move(to: start.cgPoint)
-            context.addLine(to: shaftEnd)
-            context.strokePath()
+            let shaftTrim = max(headLen * 0.72, style.lineWidth * 0.55)
+            if length > shaftTrim {
+                let shaftEnd = CGPoint(x: end.x - ux * shaftTrim, y: end.y - uy * shaftTrim)
+                applyStrokeStyle(style, lineJoin: .round, context: context)
+                context.move(to: start.cgPoint)
+                context.addLine(to: shaftEnd)
+                context.strokePath()
+            }
             drawFilledArrowHead(tip: end, ux: ux, uy: uy, px: px, py: py, headLen: headLen, headHalfW: headHalfW, color: style.color.cgColor, context: context)
 
         case .bidirectionalOpen:
@@ -565,19 +633,22 @@ public struct CanvasRenderer: Sendable {
             drawOpenArrowHead(tip: start, ux: -ux, uy: -uy, px: -px, py: -py, headLen: headLen, headHalfW: headHalfW, style: style, context: context)
 
         case .bidirectionalFilled:
-            let shaftStart = CGPoint(x: start.x + ux * headLen * 0.72, y: start.y + uy * headLen * 0.72)
-            let shaftEnd = CGPoint(x: end.x - ux * headLen * 0.72, y: end.y - uy * headLen * 0.72)
-            applyStrokeStyle(style, lineJoin: .round, context: context)
-            context.move(to: shaftStart)
-            context.addLine(to: shaftEnd)
-            context.strokePath()
+            let shaftTrim = max(headLen * 0.72, style.lineWidth * 0.55)
+            if length > shaftTrim * 2 {
+                let shaftStart = CGPoint(x: start.x + ux * shaftTrim, y: start.y + uy * shaftTrim)
+                let shaftEnd = CGPoint(x: end.x - ux * shaftTrim, y: end.y - uy * shaftTrim)
+                applyStrokeStyle(style, lineJoin: .round, context: context)
+                context.move(to: shaftStart)
+                context.addLine(to: shaftEnd)
+                context.strokePath()
+            }
             drawFilledArrowHead(tip: end, ux: ux, uy: uy, px: px, py: py, headLen: headLen, headHalfW: headHalfW, color: style.color.cgColor, context: context)
             drawFilledArrowHead(tip: start, ux: -ux, uy: -uy, px: -px, py: -py, headLen: headLen, headHalfW: headHalfW, color: style.color.cgColor, context: context)
 
         case .tapered:
-            let tailW = max(1.0, style.lineWidth * 0.25)
-            let neckW = max(2.5, style.lineWidth * 0.75)
-            let wingW = max(headHalfW, neckW * 2.1)
+            let tailW = min(length * 0.12, max(1.0, style.lineWidth * 0.25))
+            let neckW = min(length * 0.22, max(2.5, style.lineWidth * 0.75))
+            let wingW = min(length * 0.45, max(headHalfW, neckW * 2.1))
             let neckX = end.x - ux * headLen
             let neckY = end.y - uy * headLen
 
@@ -690,13 +761,33 @@ public struct CanvasRenderer: Sendable {
         }
     }
 
+    private func drawSpotlightMask(
+        regions: [MaskedRegionGeometry],
+        dimOpacity: Double,
+        logicalSize: DisplaySize,
+        context: CGContext
+    ) {
+        let maskPath = CGMutablePath()
+        maskPath.addRect(CGRect(origin: .zero, size: logicalSize.cgSize))
+        for region in regions {
+            if let hole = makeRegionClipPath(region) {
+                maskPath.addPath(hole)
+            }
+        }
+        context.saveGState()
+        context.addPath(maskPath)
+        context.setFillColor(CGColor(gray: 0, alpha: CGFloat(dimOpacity)))
+        context.fillPath(using: .evenOdd)
+        context.restoreGState()
+    }
+
     private func drawMaskedFilteredImage(
         _ filteredImage: CGImage,
+        inLogicalRect drawRect: CGRect,
         region: MaskedRegionGeometry,
         rotationRadians: Double,
         rotationCenter: CGPoint,
         opacity: Double,
-        logicalSize: DisplaySize,
         context: CGContext
     ) {
         guard var clipPath = makeRegionClipPath(region) else { return }
@@ -712,7 +803,7 @@ public struct CanvasRenderer: Sendable {
         context.setAlpha(CGFloat(opacity))
         context.addPath(clipPath)
         context.clip()
-        drawImageTopLeft(filteredImage, in: CGRect(origin: .zero, size: logicalSize.cgSize), context: context)
+        drawImageTopLeft(filteredImage, in: drawRect, context: context)
         context.restoreGState()
     }
 
@@ -777,20 +868,31 @@ public struct CanvasRenderer: Sendable {
             return CTLineCreateWithAttributedString(attributed)
         }
 
-        let ascent = CTFontGetAscent(font)
-        let descent = CTFontGetDescent(font)
-        let leading = CTFontGetLeading(font)
-        let lineHeight = max(ascent + descent + leading, CGFloat(style.fontSize) * 1.2)
-        let maxLineWidth = ctLines.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0
-        let boxWidth = max(measuredSize.width, maxLineWidth)
-        let boxHeight = max(measuredSize.height, Double(lineHeight) * Double(ctLines.count))
+        var maxAscent = CTFontGetAscent(font)
+        var maxDescent = CTFontGetDescent(font)
+        var maxLeading = CTFontGetLeading(font)
+        var maxLineWidth: Double = 0
+        for ctLine in ctLines {
+            var a: CGFloat = 0
+            var d: CGFloat = 0
+            var l: CGFloat = 0
+            let w = CTLineGetTypographicBounds(ctLine, &a, &d, &l)
+            maxAscent = max(maxAscent, a)
+            maxDescent = max(maxDescent, d)
+            maxLeading = max(maxLeading, l)
+            maxLineWidth = max(maxLineWidth, w)
+        }
+        let lineHeight = max(maxAscent + maxDescent + maxLeading, CGFloat(style.fontSize) * 1.25)
+        let outlinePad = style.outlineColor != nil ? style.outlineWidth : 0
+        let boxWidth = max(measuredSize.width, maxLineWidth) + outlinePad * 2
+        let boxHeight = max(measuredSize.height, Double(lineHeight) * Double(ctLines.count)) + outlinePad * 2
 
         if let fillBackground = style.fillBackground {
             let padX = 6.0
             let padY = 4.0
             let bgRect = CGRect(
-                x: origin.x - padX,
-                y: origin.y - padY,
+                x: origin.x - padX - outlinePad,
+                y: origin.y - padY - outlinePad,
                 width: boxWidth + padX * 2,
                 height: boxHeight + padY * 2
             )
@@ -801,7 +903,7 @@ public struct CanvasRenderer: Sendable {
         }
 
         for (index, ctLine) in ctLines.enumerated() {
-            let baselineY = origin.y + Double(ascent) + Double(index) * Double(lineHeight)
+            let baselineY = origin.y + Double(maxAscent) + Double(index) * Double(lineHeight)
             context.saveGState()
             context.translateBy(x: origin.x, y: baselineY)
             context.scaleBy(x: 1, y: -1)
@@ -836,12 +938,18 @@ public struct CanvasRenderer: Sendable {
         context.setFillColor(fillColor.cgColor)
         context.fillEllipse(in: badgeRect)
 
-        let font = makeFont(size: max(10, radius * 1.15), isBold: true)
+        let label = "\(number)"
+        let digitScale: Double = switch label.count {
+        case 0, 1: 1.15
+        case 2: 0.92
+        default: 0.72
+        }
+        let font = makeFont(size: max(9, radius * digitScale), isBold: true)
         let attrs: [CFString: Any] = [
             kCTFontAttributeName: font,
             kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any
         ]
-        let attributed = CFAttributedStringCreate(nil, "\(number)" as CFString, attrs as CFDictionary)!
+        let attributed = CFAttributedStringCreate(nil, label as CFString, attrs as CFDictionary)!
         let line = CTLineCreateWithAttributedString(attributed)
         let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
 
@@ -877,16 +985,52 @@ public struct CanvasRenderer: Sendable {
         context.restoreGState()
     }
 
-    private func applyFilter(
+    private func applyROIFilter(
         named filterName: String,
         parameters: [String: Any],
         to image: CGImage,
+        regionBounds: PointRect,
+        rotationRadians: Double,
+        marginPixels: Double,
+        pixelSize: PixelSize,
+        scale: Double,
         colorSpace: CGColorSpace
-    ) throws -> CGImage {
-        let source = CIImage(cgImage: image)
+    ) throws -> (image: CGImage, logicalRect: CGRect)? {
+        let effectiveBounds: CGRect
+        if rotationRadians != 0 {
+            let cx = regionBounds.midX
+            let cy = regionBounds.midY
+            let hw = regionBounds.size.width / 2
+            let hh = regionBounds.size.height / 2
+            let c = abs(cos(rotationRadians))
+            let s = abs(sin(rotationRadians))
+            let rotHW = hw * c + hh * s
+            let rotHH = hw * s + hh * c
+            effectiveBounds = CGRect(x: cx - rotHW, y: cy - rotHH, width: rotHW * 2, height: rotHH * 2)
+        } else {
+            effectiveBounds = regionBounds.cgRect
+        }
+
+        let pxMinX = max(0, Int(floor(Double(effectiveBounds.minX) * scale - marginPixels)))
+        let pxMinY = max(0, Int(floor(Double(effectiveBounds.minY) * scale - marginPixels)))
+        let pxMaxX = min(pixelSize.width, Int(ceil(Double(effectiveBounds.maxX) * scale + marginPixels)))
+        let pxMaxY = min(pixelSize.height, Int(ceil(Double(effectiveBounds.maxY) * scale + marginPixels)))
+        let cropW = pxMaxX - pxMinX
+        let cropH = pxMaxY - pxMinY
+        guard cropW > 0, cropH > 0 else { return nil }
+
+        let cropRect = CGRect(x: pxMinX, y: pxMinY, width: cropW, height: cropH)
+        guard let cropped = image.cropping(to: cropRect) else { return nil }
+
+        let source = CIImage(cgImage: cropped)
+        var adjustedParameters = parameters
+        if filterName == "CIPixellate" {
+            let ciOriginY = Double(pixelSize.height - pxMaxY)
+            adjustedParameters[kCIInputCenterKey] = CIVector(x: -Double(pxMinX), y: -ciOriginY)
+        }
         let output = source
             .clampedToExtent()
-            .applyingFilter(filterName, parameters: parameters)
+            .applyingFilter(filterName, parameters: adjustedParameters)
             .cropped(to: source.extent)
         guard let result = ciContextBox.context.createCGImage(
             output,
@@ -896,7 +1040,14 @@ public struct CanvasRenderer: Sendable {
         ) else {
             throw CanvasRenderError.imageCreationFailed
         }
-        return result
+
+        let logicalRect = CGRect(
+            x: Double(pxMinX) / scale,
+            y: Double(pxMinY) / scale,
+            width: Double(cropW) / scale,
+            height: Double(cropH) / scale
+        )
+        return (result, logicalRect)
     }
 
     private func applyColorAdjustments(
@@ -930,30 +1081,49 @@ public struct CanvasRenderer: Sendable {
         scale: Double,
         colorSpace: CGColorSpace
     ) throws -> CGImage {
-        let padPx = presentation.shadow.isEnabled ? Int((presentation.shadow.padding * scale).rounded()) : 0
-        let cornerPx = CGFloat(presentation.cornerRadius * scale)
-        let borderPx = presentation.border.isEnabled ? CGFloat(presentation.border.width * scale) : 0
+        let backdropEnabled = presentation.backdrop.isEnabled
+        let shadowPadPx = presentation.shadow.isEnabled ? Int((presentation.shadow.padding * scale).rounded()) : 0
+        let backdropPadPx = backdropEnabled ? Int((presentation.backdrop.padding * scale).rounded()) : 0
+        let padPx = max(shadowPadPx, backdropPadPx)
+        let chromeBarPx = (backdropEnabled && presentation.backdrop.showWindowChrome) ? Int((28.0 * scale).rounded()) : 0
+        let cornerPx = CGFloat(max(presentation.cornerRadius, backdropEnabled ? 12.0 : 0) * scale)
+        let rawBorderPx = presentation.border.isEnabled ? CGFloat(presentation.border.width * scale) : 0
 
-        if padPx == 0 && cornerPx <= 0 && borderPx <= 0 {
+        if padPx == 0 && cornerPx <= 0 && rawBorderPx <= 0 && !backdropEnabled {
             return image
         }
 
-        let outW = image.width + padPx * 2
-        let outH = image.height + padPx * 2
+        let cardW = image.width
+        let cardH = image.height + chromeBarPx
+        let outW = cardW + padPx * 2
+        let outH = cardH + padPx * 2
+        guard outW <= Self.maxCanvasDimension, outH <= Self.maxCanvasDimension else {
+            throw CanvasRenderError.invalidCanvasSize(PixelSize(width: outW, height: outH))
+        }
+
         let ctx = try makeBitmapContext(width: outW, height: outH, colorSpace: colorSpace)
-        let contentRect = CGRect(x: padPx, y: padPx, width: image.width, height: image.height)
-        let r = min(cornerPx, min(contentRect.width, contentRect.height) / 2)
-        let clipPath = CGPath(roundedRect: contentRect, cornerWidth: r, cornerHeight: r, transform: nil)
+        let fullRect = CGRect(x: 0, y: 0, width: outW, height: outH)
+        if backdropEnabled {
+            drawBackdrop(presentation.backdrop, in: fullRect, colorSpace: colorSpace, context: ctx)
+        }
+
+        let cardRect = CGRect(x: padPx, y: padPx, width: cardW, height: cardH)
+        let r = min(cornerPx, min(cardRect.width, cardRect.height) / 2)
+        let clipPath = CGPath(roundedRect: cardRect, cornerWidth: r, cornerHeight: r, transform: nil)
 
         ctx.saveGState()
-        if presentation.shadow.isEnabled {
+        let shouldCastShadow = presentation.shadow.isEnabled || backdropEnabled
+        if shouldCastShadow {
+            let shadowOpacity = presentation.shadow.isEnabled ? presentation.shadow.opacity : 0.34
+            let shadowRadius = presentation.shadow.isEnabled ? presentation.shadow.radius : 28.0
+            let shadowOffsetY = presentation.shadow.isEnabled ? presentation.shadow.offsetY : 12.0
             let shadowColor = CGColor(
                 colorSpace: colorSpace,
-                components: [0, 0, 0, CGFloat(presentation.shadow.opacity)]
-            ) ?? CGColor(gray: 0, alpha: CGFloat(presentation.shadow.opacity))
+                components: [0, 0, 0, CGFloat(shadowOpacity)]
+            ) ?? CGColor(gray: 0, alpha: CGFloat(shadowOpacity))
             ctx.setShadow(
-                offset: CGSize(width: 0, height: -CGFloat(presentation.shadow.offsetY * scale)),
-                blur: CGFloat(presentation.shadow.radius * scale),
+                offset: CGSize(width: 0, height: -CGFloat(shadowOffsetY * scale)),
+                blur: CGFloat(shadowRadius * scale),
                 color: shadowColor
             )
         }
@@ -961,14 +1131,37 @@ public struct CanvasRenderer: Sendable {
         ctx.saveGState()
         ctx.addPath(clipPath)
         ctx.clip()
-        ctx.draw(image, in: contentRect)
+
+        let imageRect = CGRect(x: padPx, y: padPx, width: image.width, height: image.height)
+        ctx.draw(image, in: imageRect)
+
+        if chromeBarPx > 0 {
+            let barRect = CGRect(x: padPx, y: padPx + image.height, width: cardW, height: chromeBarPx)
+            ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.14, 0.15, 0.18, 1.0]) ?? CGColor(gray: 0.15, alpha: 1))
+            ctx.fill(barRect)
+            let dotColors: [[CGFloat]] = [
+                [1.0, 0.373, 0.337, 1.0],
+                [1.0, 0.741, 0.180, 1.0],
+                [0.157, 0.788, 0.251, 1.0]
+            ]
+            let dotR = CGFloat(5.5 * scale)
+            let startX = CGFloat(padPx) + CGFloat(14.0 * scale)
+            let centerY = CGFloat(padPx + image.height) + CGFloat(chromeBarPx) / 2.0
+            for (idx, comps) in dotColors.enumerated() {
+                let cx = startX + CGFloat(idx) * CGFloat(19.0 * scale)
+                ctx.setFillColor(CGColor(colorSpace: colorSpace, components: comps) ?? CGColor(gray: 0.5, alpha: 1))
+                ctx.fillEllipse(in: CGRect(x: cx - dotR, y: centerY - dotR, width: dotR * 2, height: dotR * 2))
+            }
+        }
         ctx.restoreGState()
         ctx.endTransparencyLayer()
         ctx.restoreGState()
 
+        let maxBorderPx = max(0, min(cardRect.width, cardRect.height) - 2)
+        let borderPx = min(rawBorderPx, maxBorderPx)
         if borderPx > 0 {
-            let insetRect = contentRect.insetBy(dx: borderPx / 2, dy: borderPx / 2)
-            let borderRadius = max(0, r - borderPx / 2)
+            let insetRect = cardRect.insetBy(dx: borderPx / 2, dy: borderPx / 2)
+            let borderRadius = max(0, min(r - borderPx / 2, min(insetRect.width, insetRect.height) / 2))
             let borderPath = CGPath(roundedRect: insetRect, cornerWidth: borderRadius, cornerHeight: borderRadius, transform: nil)
             ctx.setStrokeColor(presentation.border.color.cgColor)
             ctx.setLineWidth(borderPx)
@@ -982,8 +1175,53 @@ public struct CanvasRenderer: Sendable {
         return finalImage
     }
 
+    private func drawBackdrop(
+        _ backdrop: BackdropSpec,
+        in rect: CGRect,
+        colorSpace: CGColorSpace,
+        context: CGContext
+    ) {
+        if backdrop.preset == .solid {
+            context.setFillColor(backdrop.customColor.cgColor)
+            context.fill(rect)
+            return
+        }
+        let stops: ([CGFloat], [CGFloat]) = switch backdrop.preset {
+        case .cobaltDusk:
+            ([0.08, 0.15, 0.34, 1.0], [0.18, 0.44, 0.88, 1.0])
+        case .obsidianGraphite:
+            ([0.07, 0.08, 0.11, 1.0], [0.17, 0.20, 0.26, 1.0])
+        case .warmAmber:
+            ([0.24, 0.12, 0.08, 1.0], [0.85, 0.48, 0.14, 1.0])
+        case .emeraldMist:
+            ([0.05, 0.20, 0.20, 1.0], [0.10, 0.56, 0.45, 1.0])
+        case .alabasterPaper:
+            ([0.92, 0.93, 0.96, 1.0], [0.98, 0.98, 0.99, 1.0])
+        case .solid:
+            ([0.07, 0.08, 0.11, 1.0], [0.07, 0.08, 0.11, 1.0])
+        }
+        guard let c1 = CGColor(colorSpace: colorSpace, components: stops.0),
+              let c2 = CGColor(colorSpace: colorSpace, components: stops.1),
+              let gradient = CGGradient(colorsSpace: colorSpace, colors: [c1, c2] as CFArray, locations: [0.0, 1.0]) else {
+            context.setFillColor(backdrop.customColor.cgColor)
+            context.fill(rect)
+            return
+        }
+        context.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: rect.minX, y: rect.maxY),
+            end: CGPoint(x: rect.maxX, y: rect.minY),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
+    }
+
     private func flattenAlphaForJPEG(_ image: CGImage) throws -> CGImage {
-        let colorSpace = image.colorSpace ?? Self.cgColorSpace(for: .displayP3)
+        let colorSpace: CGColorSpace
+        if let cs = image.colorSpace, cs.model == .rgb {
+            colorSpace = cs
+        } else {
+            colorSpace = Self.cgColorSpace(for: .displayP3)
+        }
         guard let ctx = CGContext(
             data: nil,
             width: image.width,

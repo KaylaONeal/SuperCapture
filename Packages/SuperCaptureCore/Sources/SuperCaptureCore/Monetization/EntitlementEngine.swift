@@ -42,19 +42,22 @@ public struct EntitlementSnapshot: Codable, Hashable, Sendable {
     public var yearlySubscriptionExpiresAt: Date?
     public var isYearlyInIntroTrial: Bool
     public var directLicenseKeyValid: Bool
+    public var lastObservedDate: Date?
 
     public init(
         originalPurchaseDate: Date,
         hasLifetimePurchase: Bool = false,
         yearlySubscriptionExpiresAt: Date? = nil,
         isYearlyInIntroTrial: Bool = false,
-        directLicenseKeyValid: Bool = false
+        directLicenseKeyValid: Bool = false,
+        lastObservedDate: Date? = nil
     ) {
         self.originalPurchaseDate = originalPurchaseDate
         self.hasLifetimePurchase = hasLifetimePurchase
         self.yearlySubscriptionExpiresAt = yearlySubscriptionExpiresAt
         self.isYearlyInIntroTrial = isYearlyInIntroTrial
         self.directLicenseKeyValid = directLicenseKeyValid
+        self.lastObservedDate = lastObservedDate
     }
 }
 
@@ -135,19 +138,20 @@ public enum EntitlementEvaluator {
         now: Date = Date(),
         trialDays: Int = defaultTrialDays
     ) -> EntitlementState {
-        let hasActiveYearly = snapshot.yearlySubscriptionExpiresAt.map { $0 > now } ?? false
+        let effectiveNow = snapshot.lastObservedDate.map { max(now, $0) } ?? now
+        let hasActiveYearly = snapshot.yearlySubscriptionExpiresAt.map { $0 > effectiveNow } ?? false
 
         if snapshot.hasLifetimePurchase || snapshot.directLicenseKeyValid {
             return .proLifetime(hasRedundantActiveSubscription: hasActiveYearly)
         }
 
-        if let yearlyExpiresAt = snapshot.yearlySubscriptionExpiresAt, yearlyExpiresAt > now {
+        if let yearlyExpiresAt = snapshot.yearlySubscriptionExpiresAt, yearlyExpiresAt > effectiveNow {
             return .proYearly(expiresAt: yearlyExpiresAt, isInIntroTrial: snapshot.isYearlyInIntroTrial)
         }
 
         let clampedDays = max(1, trialDays)
         let trialExpiresAt = snapshot.originalPurchaseDate.addingTimeInterval(Double(clampedDays) * secondsPerDay)
-        let remainingSeconds = trialExpiresAt.timeIntervalSince(now)
+        let remainingSeconds = trialExpiresAt.timeIntervalSince(effectiveNow)
         if remainingSeconds > 0 {
             let daysRemaining = min(clampedDays, max(1, Int(ceil(remainingSeconds / secondsPerDay))))
             return .trialActive(daysRemaining: daysRemaining, expiresAt: trialExpiresAt)
@@ -176,6 +180,10 @@ public final class StoreKit2EntitlementService {
 
     private let fallbackInstallDate: Date
     private var updatesTask: Task<Void, Never>?
+
+    deinit {
+        updatesTask?.cancel()
+    }
 
     public init(fallbackInstallDate: Date = Date(), trialDays: Int = EntitlementEvaluator.defaultTrialDays) {
         self.fallbackInstallDate = fallbackInstallDate

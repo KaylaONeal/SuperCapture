@@ -4,6 +4,7 @@ public struct WhiteboardSessionPIN: Codable, Hashable, Sendable, CustomStringCon
     public let digits: String
 
     public init?(rawValue: String) {
+        guard rawValue.utf8.count <= 32 else { return nil }
         var filteredScalars: [Unicode.Scalar] = []
         filteredScalars.reserveCapacity(4)
 
@@ -97,17 +98,23 @@ public struct WhiteboardPINGate: Sendable {
 
     public private(set) var activePIN: WhiteboardSessionPIN
     public let maxFailedAttempts: Int
+    public let maxGlobalFailedAttempts: Int
     public let lockoutDuration: TimeInterval
     private var attemptsByPeer: [String: PeerAttemptState] = [:]
+    private var globalFailedAttempts: Int = 0
+    private var globalLockedUntil: Date? = nil
+    private static let maxTrackedPeers = 256
 
     public init(
         activePIN: WhiteboardSessionPIN,
         maxFailedAttempts: Int = 5,
-        lockoutDuration: TimeInterval = 60
+        lockoutDuration: TimeInterval = 60,
+        maxGlobalFailedAttempts: Int = 15
     ) {
         self.activePIN = activePIN
         self.maxFailedAttempts = max(1, maxFailedAttempts)
         self.lockoutDuration = max(1, lockoutDuration)
+        self.maxGlobalFailedAttempts = max(self.maxFailedAttempts, maxGlobalFailedAttempts)
     }
 
     public mutating func verify(
@@ -115,6 +122,16 @@ public struct WhiteboardPINGate: Sendable {
         fromPeerKey peerKey: String,
         now: Date = Date()
     ) -> PINVerificationResult {
+        if let globalUntil = globalLockedUntil {
+            if now < globalUntil {
+                let retryAfter = max(1, Int(ceil(globalUntil.timeIntervalSince(now))))
+                return .lockedOut(retryAfterSeconds: retryAfter)
+            }
+            globalLockedUntil = nil
+            globalFailedAttempts = 0
+        }
+
+        pruneExpiredPeers(now: now)
         var state = attemptsByPeer[peerKey] ?? PeerAttemptState()
 
         if let lockedUntil = state.lockedUntil {
@@ -132,6 +149,14 @@ public struct WhiteboardPINGate: Sendable {
         }
 
         state.failedAttempts += 1
+        globalFailedAttempts += 1
+        if globalFailedAttempts >= maxGlobalFailedAttempts {
+            globalLockedUntil = now.addingTimeInterval(lockoutDuration)
+            state.lockedUntil = globalLockedUntil
+            attemptsByPeer[peerKey] = state
+            let retryAfter = max(1, Int(ceil(lockoutDuration)))
+            return .lockedOut(retryAfterSeconds: retryAfter)
+        }
         if state.failedAttempts >= maxFailedAttempts {
             state.lockedUntil = now.addingTimeInterval(lockoutDuration)
             attemptsByPeer[peerKey] = state
@@ -146,6 +171,21 @@ public struct WhiteboardPINGate: Sendable {
     public mutating func rotatePIN(to newPIN: WhiteboardSessionPIN) {
         activePIN = newPIN
         attemptsByPeer.removeAll()
+        globalFailedAttempts = 0
+        globalLockedUntil = nil
+    }
+
+    private mutating func pruneExpiredPeers(now: Date) {
+        guard attemptsByPeer.count >= Self.maxTrackedPeers else { return }
+        attemptsByPeer = attemptsByPeer.filter { _, value in
+            if let until = value.lockedUntil {
+                return now < until
+            }
+            return true
+        }
+        while attemptsByPeer.count >= Self.maxTrackedPeers, let key = attemptsByPeer.keys.first {
+            attemptsByPeer.removeValue(forKey: key)
+        }
     }
 }
 
@@ -384,6 +424,8 @@ public struct CollaborativeWhiteboardEnvelope: Codable, Hashable, Sendable {
 }
 
 public struct CollaborativeWhiteboardState: Codable, Hashable, Sendable {
+    public static let maxAcceptedClock: UInt64 = UInt64.max - 1_000_000
+
     public let documentID: UUID
     public var logicalSize: DisplaySize
     public var scaleFactor: ScaleFactor
@@ -416,12 +458,17 @@ public struct CollaborativeWhiteboardState: Codable, Hashable, Sendable {
         self.scaleFactor = snapshot.scaleFactor
         self.colorGamut = snapshot.colorGamut
         self.presentation = snapshot.presentation
-        self.presentationTimestamp = snapshot.presentationTimestamp
-        self.registers = snapshot.registers
-        var maxClock = max(snapshot.clock, snapshot.presentationTimestamp.clock)
-        for register in snapshot.registers.values {
+        let safePresClock = min(snapshot.presentationTimestamp.clock, Self.maxAcceptedClock)
+        self.presentationTimestamp = LamportTimestamp(clock: safePresClock, actorID: snapshot.presentationTimestamp.actorID)
+        var sanitizedRegisters: [UUID: CollaborativeNodeRegister] = [:]
+        sanitizedRegisters.reserveCapacity(snapshot.registers.count)
+        var maxClock = min(max(snapshot.clock, safePresClock), Self.maxAcceptedClock)
+        for (id, register) in snapshot.registers {
+            guard register.timestamp.clock <= Self.maxAcceptedClock else { continue }
+            sanitizedRegisters[id] = register
             maxClock = max(maxClock, register.timestamp.clock)
         }
+        self.registers = sanitizedRegisters
         self.clock = maxClock
     }
 
@@ -439,12 +486,17 @@ public struct CollaborativeWhiteboardState: Codable, Hashable, Sendable {
     }
 
     public mutating func nextTimestamp(actorID: UUID) -> LamportTimestamp {
-        clock += 1
+        if clock < UInt64.max {
+            clock += 1
+        }
         return LamportTimestamp(clock: clock, actorID: actorID)
     }
 
     @discardableResult
     public mutating func apply(_ operation: CollaborativeWhiteboardOperation) -> Bool {
+        guard operation.timestamp.clock <= Self.maxAcceptedClock else {
+            return false
+        }
         clock = max(clock, operation.timestamp.clock)
 
         switch operation {
@@ -474,16 +526,25 @@ public struct CollaborativeWhiteboardState: Codable, Hashable, Sendable {
 
     @discardableResult
     public mutating func merge(snapshot: CollaborativeWhiteboardSnapshot) -> Bool {
+        guard snapshot.documentID == documentID else {
+            return false
+        }
         var changed = false
-        clock = max(clock, max(snapshot.clock, snapshot.presentationTimestamp.clock))
+        if snapshot.clock <= Self.maxAcceptedClock {
+            clock = max(clock, snapshot.clock)
+        }
 
-        if snapshot.presentationTimestamp > presentationTimestamp {
-            presentation = snapshot.presentation
-            presentationTimestamp = snapshot.presentationTimestamp
-            changed = true
+        if snapshot.presentationTimestamp.clock <= Self.maxAcceptedClock {
+            clock = max(clock, snapshot.presentationTimestamp.clock)
+            if snapshot.presentationTimestamp > presentationTimestamp {
+                presentation = snapshot.presentation
+                presentationTimestamp = snapshot.presentationTimestamp
+                changed = true
+            }
         }
 
         for (nodeID, incoming) in snapshot.registers {
+            guard incoming.timestamp.clock <= Self.maxAcceptedClock else { continue }
             clock = max(clock, incoming.timestamp.clock)
             if let existing = registers[nodeID], existing.timestamp >= incoming.timestamp {
                 continue
