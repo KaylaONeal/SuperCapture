@@ -62,6 +62,7 @@
 		AB34216A7E38179581640F55 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D845B297F80846E5ADAA8570 /* Vision.framework */; };
 		AC9DC54A579CD7B675F4FCC3 /* MultipeerConnectivity.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 75E84D578B5FF2F8793779FE /* MultipeerConnectivity.framework */; };
 		AC9E0714A2E81F85815BAEFB /* LaunchAtLoginController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45E51578DB02695BC61696E8 /* LaunchAtLoginController.swift */; };
+		ADB25E66B82A6CB0C6CB580F /* InlineCaptureAnnotationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB49DEC5324EE163E1B0EAA3 /* InlineCaptureAnnotationSupport.swift */; };
 		AEBE00DE5407EF89AC18A2DE /* WhiteboardSharePopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CD99A9D91E1D562CC59B60E /* WhiteboardSharePopoverView.swift */; };
 		B1E6A59FB9B2B051B49E70AC /* ColorPaletteBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28F5B13BA4D664B8DB633101 /* ColorPaletteBar.swift */; };
 		B1E73782DE80CDB19D98952A /* SuperCaptureCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA632EC6A6E806D7FD16DE09 /* SuperCaptureCore */; };
@@ -71,6 +72,7 @@
 		B72389AD1A224AEDDC4D56C7 /* PinnedWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D636897AD3ADBC339473E27A /* PinnedWindowController.swift */; };
 		BD0ABF794F9516D460F889A1 /* FloatingPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75B7276E8AE2F94114F7AC86 /* FloatingPanelWindow.swift */; };
 		C3450089674C9CD3FC6C6C42 /* PermissionsGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 453042DA953D638A97CEE55A /* PermissionsGuideView.swift */; };
+		C683D87DE227601BE25DF161 /* InlineCaptureAnnotationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB49DEC5324EE163E1B0EAA3 /* InlineCaptureAnnotationSupport.swift */; };
 		C734C43EF205A3311A69F673 /* MagnifierLoupeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CAAC4534C6418F288CC2648 /* MagnifierLoupeView.swift */; };
 		CCD0636E72A62923FC7556A6 /* WhiteboardSharePopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CD99A9D91E1D562CC59B60E /* WhiteboardSharePopoverView.swift */; };
 		D2A91342B634C428AA53164C /* SuperCaptureCore in Frameworks */ = {isa = PBXBuildFile; productRef = 293DA399147DCDB902B342B0 /* SuperCaptureCore */; };
@@ -139,6 +141,7 @@
 		C27DAFF7AF28253436C09D01 /* HistoryBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryBrowserView.swift; sourceTree = "<group>"; };
 		C798E2E327EFB0DCD5127CD6 /* TransientHUDController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransientHUDController.swift; sourceTree = "<group>"; };
 		C91FBDC619AB7DC18D65B8EF /* UIAuditRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIAuditRenderer.swift; sourceTree = "<group>"; };
+		CB49DEC5324EE163E1B0EAA3 /* InlineCaptureAnnotationSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineCaptureAnnotationSupport.swift; sourceTree = "<group>"; };
 		D636897AD3ADBC339473E27A /* PinnedWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedWindowController.swift; sourceTree = "<group>"; };
 		D845B297F80846E5ADAA8570 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
 		E6E194B4CB079B3A5F4573EF /* CaptureOverlayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureOverlayController.swift; sourceTree = "<group>"; };
@@ -261,6 +264,7 @@
 			isa = PBXGroup;
 			children = (
 				E6E194B4CB079B3A5F4573EF /* CaptureOverlayController.swift */,
+				CB49DEC5324EE163E1B0EAA3 /* InlineCaptureAnnotationSupport.swift */,
 				2CAAC4534C6418F288CC2648 /* MagnifierLoupeView.swift */,
 			);
 			path = Overlay;
@@ -572,6 +576,7 @@
 				3425C87CDFE63C557AF29F62 /* FloatingPanelWindow.swift in Sources */,
 				50FC12E7D737E954CDD8596B /* HistoryBrowserView.swift in Sources */,
 				48D0E84F93A34CFC76488693 /* HotkeyRecorderControl.swift in Sources */,
+				C683D87DE227601BE25DF161 /* InlineCaptureAnnotationSupport.swift in Sources */,
 				44B01D8ABE9F7394280E20EE /* LaunchAtLoginController.swift in Sources */,
 				C734C43EF205A3311A69F673 /* MagnifierLoupeView.swift in Sources */,
 				B241B2BDC8CCDC9BAC6770D6 /* MenuBarController.swift in Sources */,
@@ -614,6 +619,7 @@
 				BD0ABF794F9516D460F889A1 /* FloatingPanelWindow.swift in Sources */,
 				F8CDC6EA225D4ADFA3C78EED /* HistoryBrowserView.swift in Sources */,
 				9939EC0A2208F3E61EAF0A50 /* HotkeyRecorderControl.swift in Sources */,
+				ADB25E66B82A6CB0C6CB580F /* InlineCaptureAnnotationSupport.swift in Sources */,
 				AC9E0714A2E81F85815BAEFB /* LaunchAtLoginController.swift in Sources */,
 				EDEA328C199046277A19387B /* MASCapabilityProvider.swift in Sources */,
 				6B13305704B8C07EB09D8BFF /* MagnifierLoupeView.swift in Sources */,

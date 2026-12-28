@@ -13,7 +13,7 @@ public enum CaptureOverlayCompletionAction: Equatable, Sendable {
     case qr
 }
 
-private extension CaptureOverlayCompletionAction {
+internal extension CaptureOverlayCompletionAction {
     var confirmTitle: String {
         switch self {
         case .annotate: "Annotate"
@@ -47,7 +47,8 @@ public final class CaptureOverlayController {
         hierarchyLookup: @escaping @MainActor (DisplayPoint) -> [DetectedElementBounds],
         initialMode: CaptureMode,
         initialAspectRatio: AspectRatioConstraint,
-        defaultCompletionAction: CaptureOverlayCompletionAction = .annotate(initialTool: nil),
+        defaultCompletionAction: CaptureOverlayCompletionAction = .copy,
+        onPaletteChange: @escaping @MainActor (ColorPalette) -> Void = { _ in },
         onCancel: @escaping @MainActor () -> Void,
         onCompleteAction: @escaping @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
     ) {
@@ -70,6 +71,7 @@ public final class CaptureOverlayController {
             initialMode: initialMode,
             initialAspectRatio: initialAspectRatio,
             defaultCompletionAction: defaultCompletionAction,
+            onPaletteChange: onPaletteChange,
             onCancel: { [weak self] in
                 self?.closeOverlay()
                 onCancel()
@@ -199,7 +201,18 @@ public final class CaptureOverlayController {
         viewModel: CaptureOverlayViewModel
     ) -> Bool {
         if panel.firstResponder is NSTextView {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if event.keyCode == 53 {
+                if viewModel.textDraft != nil {
+                    viewModel.cancelTextDraft()
+                }
+                panel.makeFirstResponder(nil)
+                return true
+            }
+            if viewModel.textDraft != nil,
+               (event.keyCode == 36 || event.keyCode == 76),
+               flags == .command {
+                viewModel.commitTextDraft()
                 panel.makeFirstResponder(nil)
                 return true
             }
@@ -271,6 +284,8 @@ private enum OverlayDragMode: Equatable {
     case creating(anchor: DisplayPoint)
     case moving(startPoint: DisplayPoint, initialRect: PointRect)
     case resizing(handle: OverlayResizeHandle, initialRect: PointRect)
+    case annotating
+    case ignoringOutside
 }
 
 @MainActor
@@ -282,6 +297,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
     let channel: DistributionChannel
     let hierarchyLookup: @MainActor (DisplayPoint) -> [DetectedElementBounds]
     let defaultCompletionAction: CaptureOverlayCompletionAction
+    let onPaletteChange: @MainActor (ColorPalette) -> Void
     let onCancel: @MainActor () -> Void
     let onCompleteAction: @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
 
@@ -290,14 +306,24 @@ private final class CaptureOverlayViewModel: ObservableObject {
     @Published var sampledColor: ManagedColor = .studioObsidian
     @Published var customSizeInput: String = ""
     @Published var customSizeInvalid: Bool = false
-    @Published var hasLockedManualSelection: Bool = false
+    @Published var interactionMode: OverlayInteractionMode = .selecting
     @Published var dragMode: OverlayDragMode = .none
+    @Published var palette: ColorPalette
+    @Published var inlineStyleState = InlineAnnotationStyleState()
+    @Published var inlineGestureState: InlineAnnotationGestureState = .idle
+    @Published var selectedNodeIDs: Set<UUID> = []
+    @Published var textDraft: InlineTextDraftState?
+    @Published var renderedInlineImage: CGImage?
+    @Published private(set) var inlineEditor: DocumentEditor?
+    @Published var isShiftPressedDuringDrag: Bool = false
 
+    private var croppedBaseImage: CGImage?
     private var lastHierarchyPoint: DisplayPoint?
     private var lastTabCyclePoint: DisplayPoint?
     private var preDragSelectionSnapshot: SelectionState?
     private var lastTapTime: Date = .distantPast
     private var lastTapPoint: DisplayPoint = .zero
+    private var lastMoveRenderDelta: DisplayPoint = .zero
 
     init(
         frame: CapturedFrame,
@@ -309,6 +335,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
         initialMode: CaptureMode,
         initialAspectRatio: AspectRatioConstraint,
         defaultCompletionAction: CaptureOverlayCompletionAction,
+        onPaletteChange: @escaping @MainActor (ColorPalette) -> Void,
         onCancel: @escaping @MainActor () -> Void,
         onCompleteAction: @escaping @MainActor (CGImage, AnnotationDocument, CaptureOverlayCompletionAction) -> Void
     ) {
@@ -319,9 +346,11 @@ private final class CaptureOverlayViewModel: ObservableObject {
         self.channel = channel
         self.hierarchyLookup = hierarchyLookup
         self.defaultCompletionAction = defaultCompletionAction
+        self.onPaletteChange = onPaletteChange
         self.onCancel = onCancel
         self.onCompleteAction = onCompleteAction
         self.magnifierConfig = preferences.magnifier
+        self.palette = preferences.palette
 
         let display = DisplayDescriptor(
             id: 0,
@@ -350,6 +379,58 @@ private final class CaptureOverlayViewModel: ObservableObject {
         self.sessionState = state
     }
 
+    var hasLockedManualSelection: Bool {
+        interactionMode != .selecting
+    }
+
+    var activeAnnotationTool: AnnotationToolKind? {
+        if case let .annotating(tool) = interactionMode {
+            return tool
+        }
+        return nil
+    }
+
+    var hasInlineEdits: Bool {
+        !(inlineEditor?.document.nodes.isEmpty ?? true)
+    }
+
+    var inlineEditCount: Int {
+        inlineEditor?.document.nodes.count ?? 0
+    }
+
+    var canInlineUndo: Bool {
+        inlineEditor?.canUndo ?? false
+    }
+
+    var canInlineRedo: Bool {
+        inlineEditor?.canRedo ?? false
+    }
+
+    var nextCounterNumber: Int {
+        inlineEditor?.nextCounterNumber() ?? 1
+    }
+
+    var singleSelectedNode: AnnotationNode? {
+        guard selectedNodeIDs.count == 1,
+              let id = selectedNodeIDs.first else {
+            return nil
+        }
+        return inlineEditor?.document.nodes.first(where: { $0.id == id })
+    }
+
+    var isSelectionGeometryDragging: Bool {
+        switch dragMode {
+        case .creating, .moving, .resizing:
+            true
+        case .none, .annotating, .ignoringOutside:
+            false
+        }
+    }
+
+    var canShowQuickActionBar: Bool {
+        hasLockedManualSelection && !selection.rect.isEmpty && !isSelectionGeometryDragging
+    }
+
     var selection: SelectionState {
         if case let .selecting(sel) = sessionState.phase {
             return sel
@@ -375,12 +456,190 @@ private final class CaptureOverlayViewModel: ObservableObject {
     }
 
     var activeTargetBadge: String? {
+        if let activeTool = activeAnnotationTool,
+           let descriptor = InlineAnnotationToolDescriptor.allTools.first(where: { $0.tool == activeTool }) {
+            let count = inlineEditCount
+            if count > 0 {
+                return "\(descriptor.label) · \(count) \(count == 1 ? "edit" : "edits")"
+            }
+            return descriptor.label
+        }
+        if inlineEditCount > 0 {
+            let count = inlineEditCount
+            return "\(count) \(count == 1 ? "edit" : "edits")"
+        }
         guard let target = selection.activeTarget else { return nil }
         let label = target.title.isEmpty ? target.kind.rawValue.capitalized : target.title
         if selection.targetChain.count > 1 && DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel) {
             return "\(label)  \(selection.targetChainIndex + 1)/\(selection.targetChain.count)  Tab"
         }
         return label
+    }
+
+    func updatePalette(_ updated: ColorPalette) {
+        guard updated != palette else { return }
+        palette = updated
+        onPaletteChange(updated)
+    }
+
+    func toggleAnnotationTool(_ tool: AnnotationToolKind) {
+        commitTextDraft()
+        if activeAnnotationTool == tool {
+            interactionMode = .adjustingSelection
+            inlineGestureState = .idle
+            selectedNodeIDs.removeAll()
+            return
+        }
+        selectAnnotationTool(tool)
+    }
+
+    func selectAnnotationTool(_ tool: AnnotationToolKind) {
+        guard hasLockedManualSelection, !selection.rect.isEmpty else { return }
+        commitTextDraft()
+        ensureInlineEditorReady()
+        interactionMode = .annotating(tool)
+        inlineGestureState = .idle
+        if tool != .select {
+            selectedNodeIDs.removeAll()
+        }
+    }
+
+    func performInlineUndo() {
+        commitTextDraft()
+        guard var editor = inlineEditor, editor.undo() else { return }
+        inlineEditor = editor
+        selectedNodeIDs.removeAll()
+        inlineGestureState = .idle
+        rerenderInlineImage()
+    }
+
+    func performInlineRedo() {
+        commitTextDraft()
+        guard var editor = inlineEditor, editor.redo() else { return }
+        inlineEditor = editor
+        selectedNodeIDs.removeAll()
+        inlineGestureState = .idle
+        rerenderInlineImage()
+    }
+
+    func deleteSelectedNodes() {
+        guard !selectedNodeIDs.isEmpty, var editor = inlineEditor else { return }
+        let ids = selectedNodeIDs
+        selectedNodeIDs.removeAll()
+        inlineGestureState = .idle
+        if editor.removeNodes(ids: ids) > 0 {
+            inlineEditor = editor
+            rerenderInlineImage()
+        }
+    }
+
+    func applyColorToSelectedNodes(_ color: ManagedColor) {
+        guard !selectedNodeIDs.isEmpty, var editor = inlineEditor else { return }
+        var changed = false
+        for id in selectedNodeIDs {
+            guard var node = editor.document.nodes.first(where: { $0.id == id }) else { continue }
+            node.geometry = InlineAnnotationToolDescriptor.recolorGeometry(node.geometry, with: color)
+            if editor.updateNode(node) {
+                changed = true
+            }
+        }
+        if changed {
+            inlineEditor = editor
+            rerenderInlineImage()
+        }
+    }
+
+    func openInlineTextEditor(at docPoint: DisplayPoint) {
+        textDraft = InlineTextDraftState(
+            editingNodeID: nil,
+            origin: docPoint,
+            content: "",
+            fontSize: inlineStyleState.textFontSize,
+            isBold: inlineStyleState.textIsBold,
+            useBackgroundFill: inlineStyleState.textUseBackground,
+            backgroundColor: inlineStyleState.textBackgroundColor
+        )
+    }
+
+    func openInlineTextEditor(for node: AnnotationNode) {
+        guard case let .text(origin, content, style, _) = node.geometry else { return }
+        var updatedPalette = palette
+        updatedPalette.setColor(style.textColor, for: .text)
+        updatePalette(updatedPalette)
+        inlineStyleState.textFontSize = style.fontSize
+        inlineStyleState.textIsBold = style.isBold
+        inlineStyleState.textUseBackground = style.fillBackground != nil
+        if let fill = style.fillBackground {
+            inlineStyleState.textBackgroundColor = fill
+        }
+        textDraft = InlineTextDraftState(
+            editingNodeID: node.id,
+            origin: origin,
+            content: content,
+            fontSize: style.fontSize,
+            isBold: style.isBold,
+            useBackgroundFill: style.fillBackground != nil,
+            backgroundColor: style.fillBackground ?? inlineStyleState.textBackgroundColor
+        )
+    }
+
+    func syncTextDraftFromStyleState() {
+        guard var draft = textDraft else { return }
+        draft.fontSize = inlineStyleState.textFontSize
+        draft.isBold = inlineStyleState.textIsBold
+        draft.useBackgroundFill = inlineStyleState.textUseBackground
+        draft.backgroundColor = inlineStyleState.textBackgroundColor
+        textDraft = draft
+    }
+
+    func syncStyleStateFromTextDraft(fontSize: Double, isBold: Bool, useFill: Bool, background: ManagedColor) {
+        inlineStyleState.textFontSize = fontSize
+        inlineStyleState.textIsBold = isBold
+        inlineStyleState.textUseBackground = useFill
+        inlineStyleState.textBackgroundColor = background
+    }
+
+    func cancelTextDraft() {
+        textDraft = nil
+    }
+
+    func commitTextDraft() {
+        guard let draft = textDraft else { return }
+        textDraft = nil
+        let trimmed = draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        ensureInlineEditorReady()
+        guard var editor = inlineEditor else { return }
+
+        let style = TextStyleSpec(
+            fontSize: draft.fontSize,
+            isBold: draft.isBold,
+            textColor: palette.color(for: .text),
+            fillBackground: draft.useBackgroundFill ? draft.backgroundColor : nil
+        )
+        let measured = InlineAnnotationToolDescriptor.measureTextSize(content: draft.content, style: style)
+        let geometry = AnnotationGeometry.text(
+            origin: draft.origin,
+            content: draft.content,
+            style: style,
+            measuredSize: measured
+        )
+
+        if let editingID = draft.editingNodeID,
+           var existing = editor.document.nodes.first(where: { $0.id == editingID }) {
+            existing.geometry = geometry
+            _ = editor.updateNode(existing)
+        } else {
+            _ = editor.addNode(AnnotationNode(geometry: geometry))
+        }
+        inlineEditor = editor
+        rerenderInlineImage()
+    }
+
+    func localToDocumentPoint(_ localPoint: DisplayPoint) -> DisplayPoint {
+        let rect = localSelectionRect
+        return DisplayPoint(x: localPoint.x - rect.minX, y: localPoint.y - rect.minY)
     }
 
     func localToGlobal(_ localPoint: DisplayPoint) -> DisplayPoint {
@@ -445,14 +704,31 @@ private final class CaptureOverlayViewModel: ObservableObject {
     func handleDragChanged(startLocal: DisplayPoint, currentLocal: DisplayPoint) {
         let startGlobal = localToGlobal(startLocal)
         let currentGlobal = localToGlobal(currentLocal)
+        isShiftPressedDuringDrag = NSEvent.modifierFlags.contains(.shift)
 
         if dragMode == .none {
             if hasLockedManualSelection, let handle = hitTestResizeHandle(localPoint: startLocal) {
+                commitTextDraft()
                 dragMode = .resizing(handle: handle, initialRect: selection.rect)
+            } else if let tool = activeAnnotationTool {
+                if localSelectionRect.contains(startLocal.cgPoint) {
+                    if textDraft != nil {
+                        commitTextDraft()
+                    }
+                    dragMode = .annotating
+                    beginInlineAnnotationDrag(tool: tool, startLocal: startLocal, currentLocal: currentLocal)
+                } else {
+                    commitTextDraft()
+                    dragMode = .ignoringOutside
+                }
             } else if hasLockedManualSelection && selection.rect.contains(startGlobal) {
                 dragMode = .moving(startPoint: startGlobal, initialRect: selection.rect)
+            } else if hasLockedManualSelection && hasInlineEdits {
+                dragMode = .ignoringOutside
             } else {
                 preDragSelectionSnapshot = selection
+                resetInlineEditingState()
+                interactionMode = .selecting
                 dragMode = .creating(anchor: startGlobal)
                 _ = try? CaptureSessionReducer.reduce(&sessionState, action: .beginDrag(startGlobal))
             }
@@ -463,6 +739,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
             _ = try? CaptureSessionReducer.reduce(&sessionState, action: .updateDrag(currentGlobal))
 
         case let .moving(origin, initialRect):
+            let previousRect = selection.rect
             let dx = currentGlobal.x - origin.x
             let dy = currentGlobal.y - origin.y
             let bounds = frame.logicalRect
@@ -477,20 +754,43 @@ private final class CaptureOverlayViewModel: ObservableObject {
                 sel.cursorPoint = currentGlobal
                 sel.activeTarget = nil
             }
+            if moved != previousRect {
+                if inlineEditor != nil {
+                    refreshCroppedBaseAndInlineRender()
+                } else {
+                    croppedBaseImage = nil
+                }
+            }
 
         case let .resizing(handle, initialRect):
+            let previousRect = selection.rect
             let resized = computeResizedRect(handle: handle, initialRect: initialRect, current: currentGlobal)
+            guard !resized.isEmpty else { return }
             mutateSelection { sel in
                 sel.rect = resized
                 sel.cursorPoint = currentGlobal
                 sel.activeTarget = nil
             }
+            if resized != previousRect {
+                if var editor = inlineEditor {
+                    InlineCaptureRebase.rebase(&editor, from: previousRect, to: resized)
+                    inlineEditor = editor
+                    refreshCroppedBaseAndInlineRender()
+                } else {
+                    croppedBaseImage = nil
+                }
+            }
 
-        case .none:
+        case .annotating:
+            updateInlineAnnotationDrag(currentLocal: currentLocal)
+
+        case .ignoringOutside, .none:
             break
         }
 
-        refreshSampledColor(at: currentGlobal)
+        if activeAnnotationTool == nil {
+            refreshSampledColor(at: currentGlobal)
+        }
     }
 
     func handleDragEnded(startLocal: DisplayPoint, currentLocal: DisplayPoint) {
@@ -506,6 +806,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
         let savedSnapshot = preDragSelectionSnapshot
         dragMode = .none
         preDragSelectionSnapshot = nil
+        isShiftPressedDuringDrag = NSEvent.modifierFlags.contains(.shift)
 
         switch finishedMode {
         case .creating:
@@ -532,11 +833,11 @@ private final class CaptureOverlayViewModel: ObservableObject {
                     if isDoubleClick {
                         confirmSelection()
                     } else {
-                        hasLockedManualSelection = true
+                        interactionMode = .adjustingSelection
                     }
                 }
             } else if !selection.rect.isEmpty {
-                hasLockedManualSelection = true
+                interactionMode = .adjustingSelection
             }
 
         case .moving:
@@ -545,19 +846,21 @@ private final class CaptureOverlayViewModel: ObservableObject {
             }
 
         case .resizing:
-            if !selection.rect.isEmpty {
-                hasLockedManualSelection = true
+            if !selection.rect.isEmpty && interactionMode == .selecting {
+                interactionMode = .adjustingSelection
             }
 
+        case .annotating:
+            endInlineAnnotationDrag(currentLocal: currentLocal, travel: travel, isDoubleClick: isDoubleClick)
+
+        case .ignoringOutside:
+            break
+
         case .none:
-            if isDoubleClick && !selection.rect.isEmpty {
+            if isDoubleClick && !selection.rect.isEmpty && activeAnnotationTool == nil {
                 confirmSelection()
             }
         }
-    }
-
-    var canShowQuickActionBar: Bool {
-        hasLockedManualSelection && !selection.rect.isEmpty && dragMode == .none
     }
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
@@ -567,33 +870,73 @@ private final class CaptureOverlayViewModel: ObservableObject {
 
         switch event.keyCode {
         case 53:
+            if textDraft != nil {
+                cancelTextDraft()
+                return true
+            }
+            if !selectedNodeIDs.isEmpty {
+                selectedNodeIDs.removeAll()
+                return true
+            }
             onCancel()
             return true
-        case 36, 76, 49:
-            confirmSelection()
-            return true
+        case 36, 76:
+            if flags == .command, textDraft != nil {
+                commitTextDraft()
+                return true
+            }
+            if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) {
+                confirmSelection()
+                return true
+            }
+            return false
+        case 49:
+            if activeAnnotationTool == nil && textDraft == nil && flags.isEmpty {
+                confirmSelection()
+                return true
+            }
+            return false
+        case 51, 117:
+            if textDraft == nil && !selectedNodeIDs.isEmpty {
+                deleteSelectedNodes()
+                return true
+            }
+            return false
         case 48:
-            cycleHierarchy(reverse: shift)
-            return true
+            if !hasLockedManualSelection {
+                cycleHierarchy(reverse: shift)
+                return true
+            }
+            return false
         case 123:
-            nudge(dxPixels: -step, dyPixels: 0)
+            handleArrowNudge(dx: -step, dy: 0)
             return true
         case 124:
-            nudge(dxPixels: step, dyPixels: 0)
+            handleArrowNudge(dx: step, dy: 0)
             return true
         case 125:
-            nudge(dxPixels: 0, dyPixels: step)
+            handleArrowNudge(dx: 0, dy: step)
             return true
         case 126:
-            nudge(dxPixels: 0, dyPixels: -step)
+            handleArrowNudge(dx: 0, dy: -step)
             return true
         default:
             break
         }
 
         if flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option) {
-            guard canShowQuickActionBar,
-                  let key = event.charactersIgnoringModifiers?.lowercased() else {
+            guard let key = event.charactersIgnoringModifiers?.lowercased() else {
+                return false
+            }
+            if key == "z" {
+                if shift {
+                    performInlineRedo()
+                } else {
+                    performInlineUndo()
+                }
+                return true
+            }
+            guard hasLockedManualSelection && !selection.rect.isEmpty else {
                 return false
             }
             switch key {
@@ -614,13 +957,34 @@ private final class CaptureOverlayViewModel: ObservableObject {
             }
         }
 
-        if flags.contains(.command) || flags.contains(.control) {
+        if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
             return false
         }
 
         guard let key = event.charactersIgnoringModifiers?.lowercased() else {
             return false
         }
+
+        if hasLockedManualSelection {
+            if let tool = InlineAnnotationToolDescriptor.tool(forKey: key) {
+                selectAnnotationTool(tool)
+                return true
+            }
+            if activeAnnotationTool == nil {
+                switch key {
+                case "u":
+                    toggleUnit()
+                    return true
+                case "s" where !hasInlineEdits:
+                    toggleSuperSnip()
+                    return true
+                default:
+                    return false
+                }
+            }
+            return false
+        }
+
         switch key {
         case "u":
             toggleUnit()
@@ -636,8 +1000,21 @@ private final class CaptureOverlayViewModel: ObservableObject {
         }
     }
 
+    private func handleArrowNudge(dx: Int, dy: Int) {
+        if !selectedNodeIDs.isEmpty, var editor = inlineEditor {
+            if editor.moveNodes(ids: selectedNodeIDs, dx: Double(dx), dy: Double(dy)) {
+                inlineEditor = editor
+                rerenderInlineImage()
+            }
+            return
+        }
+        guard activeAnnotationTool == nil else { return }
+        nudge(dxPixels: dx, dyPixels: dy)
+    }
+
     func nudge(dxPixels: Int, dyPixels: Int) {
         if hasLockedManualSelection && !selection.rect.isEmpty && dragMode == .none {
+            let previousRect = selection.rect
             _ = try? CaptureSessionReducer.reduce(&sessionState, action: .nudgeSelection(dxPixels: dxPixels, dyPixels: dyPixels))
             let nudgedCursor = DisplayCoordinateSpace.nudge(
                 selection.cursorPoint,
@@ -648,6 +1025,13 @@ private final class CaptureOverlayViewModel: ObservableObject {
             let clamped = clampPoint(nudgedCursor)
             updateCursorPointOnly(clamped)
             refreshSampledColor(at: clamped)
+            if selection.rect != previousRect {
+                if inlineEditor != nil {
+                    refreshCroppedBaseAndInlineRender()
+                } else {
+                    croppedBaseImage = nil
+                }
+            }
         } else {
             let currentCursor = selection.cursorPoint
             let nudged = clampPoint(DisplayCoordinateSpace.nudge(
@@ -670,7 +1054,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
         _ = try? CaptureSessionReducer.reduce(&sessionState, action: .cycleTarget(step: reverse ? -1 : 1))
         lastTabCyclePoint = selection.cursorPoint
         if !selection.rect.isEmpty {
-            hasLockedManualSelection = false
+            interactionMode = .selecting
         }
     }
 
@@ -685,14 +1069,21 @@ private final class CaptureOverlayViewModel: ObservableObject {
     func toggleSuperSnip() {
         _ = try? CaptureSessionReducer.reduce(&sessionState, action: .toggleSuperSnip)
         if selection.isSuperSnipActive {
-            hasLockedManualSelection = false
+            resetInlineEditingState()
+            interactionMode = .selecting
             refreshHierarchyTargetsIfNeeded(at: selection.cursorPoint, force: true)
             _ = try? CaptureSessionReducer.reduce(&sessionState, action: .hover(selection.cursorPoint))
         }
     }
 
     func setAspectRatio(_ ratio: AspectRatioConstraint) {
+        let previousRect = selection.rect
         _ = try? CaptureSessionReducer.reduce(&sessionState, action: .setAspectRatio(ratio))
+        if selection.rect != previousRect, !selection.rect.isEmpty, var editor = inlineEditor {
+            InlineCaptureRebase.rebase(&editor, from: previousRect, to: selection.rect)
+            inlineEditor = editor
+            refreshCroppedBaseAndInlineRender()
+        }
     }
 
     func applyCustomSize() {
@@ -701,10 +1092,20 @@ private final class CaptureOverlayViewModel: ObservableObject {
             customSizeInvalid = false
             return
         }
+        let previousRect = selection.rect
         do {
             _ = try CaptureSessionReducer.reduce(&sessionState, action: .applyCustomSize(trimmed))
             customSizeInvalid = false
-            hasLockedManualSelection = true
+            if interactionMode == .selecting {
+                interactionMode = .adjustingSelection
+            }
+            if selection.rect != previousRect, !selection.rect.isEmpty, var editor = inlineEditor {
+                InlineCaptureRebase.rebase(&editor, from: previousRect, to: selection.rect)
+                inlineEditor = editor
+                refreshCroppedBaseAndInlineRender()
+            } else {
+                croppedBaseImage = nil
+            }
             NSApp.keyWindow?.makeFirstResponder(nil)
         } catch {
             customSizeInvalid = true
@@ -740,17 +1141,9 @@ private final class CaptureOverlayViewModel: ObservableObject {
     }
 
     func confirmSelection(action: CaptureOverlayCompletionAction? = nil) {
+        commitTextDraft()
         let rect = selection.rect
-        guard !rect.isEmpty else { return }
-
-        let pixelRect = DisplayCoordinateSpace.toPixelRect(
-            rect,
-            relativeTo: frame.logicalRect.origin,
-            scale: frame.scaleFactor
-        )
-        let imageBounds = CGRect(x: 0, y: 0, width: frame.image.width, height: frame.image.height)
-        let clampedCrop = pixelRect.cgRect.intersection(imageBounds).integral
-        guard !clampedCrop.isEmpty, let cropped = frame.image.cropping(to: clampedCrop) else {
+        guard !rect.isEmpty, let cropped = cropFrameImage(for: rect) else {
             return
         }
 
@@ -775,10 +1168,252 @@ private final class CaptureOverlayViewModel: ObservableObject {
             scaleFactor: frame.scaleFactor,
             colorGamut: frame.colorGamut,
             sourceMetadata: metadata,
+            nodes: inlineEditor?.document.nodes ?? [],
             presentation: presentation
         )
         _ = try? CaptureSessionReducer.reduce(&sessionState, action: .confirmSelection())
         onCompleteAction(cropped, document, action ?? defaultCompletionAction)
+    }
+
+    private func beginInlineAnnotationDrag(tool: AnnotationToolKind, startLocal: DisplayPoint, currentLocal: DisplayPoint) {
+        ensureInlineEditorReady()
+        let startDoc = localToDocumentPoint(startLocal)
+        let currentDoc = localToDocumentPoint(currentLocal)
+        lastMoveRenderDelta = .zero
+
+        switch tool {
+        case .select:
+            let shift = NSEvent.modifierFlags.contains(.shift)
+            if let editor = inlineEditor, let hitID = editor.hitTest(point: startDoc, tolerance: 8.0) {
+                if shift {
+                    if selectedNodeIDs.contains(hitID) {
+                        selectedNodeIDs.remove(hitID)
+                    } else {
+                        selectedNodeIDs.insert(hitID)
+                    }
+                } else if !selectedNodeIDs.contains(hitID) {
+                    selectedNodeIDs = [hitID]
+                }
+                if !selectedNodeIDs.isEmpty {
+                    inlineGestureState = .movingSelection(ids: selectedNodeIDs, originPoint: startDoc, delta: .zero)
+                } else {
+                    inlineGestureState = .idle
+                }
+            } else {
+                if !shift {
+                    selectedNodeIDs.removeAll()
+                }
+                inlineGestureState = .idle
+            }
+
+        case .text, .counter:
+            inlineGestureState = .idle
+
+        case .pencil:
+            inlineGestureState = .drawingFreehand(points: [startDoc])
+
+        case .marker, .mosaic, .blur, .eraser:
+            if inlineStyleState.brushShape(for: tool) == .freehand {
+                inlineGestureState = .drawingFreehand(points: [startDoc])
+            } else {
+                inlineGestureState = .drawingShape(start: startDoc, current: currentDoc)
+            }
+
+        case .rectangle, .ellipse, .arrow:
+            inlineGestureState = .drawingShape(start: startDoc, current: currentDoc)
+
+        default:
+            inlineGestureState = .idle
+        }
+    }
+
+    private func updateInlineAnnotationDrag(currentLocal: DisplayPoint) {
+        let docPoint = localToDocumentPoint(currentLocal)
+        switch inlineGestureState {
+        case let .movingSelection(ids, originPoint, _):
+            let delta = DisplayPoint(x: docPoint.x - originPoint.x, y: docPoint.y - originPoint.y)
+            inlineGestureState = .movingSelection(ids: ids, originPoint: originPoint, delta: delta)
+            if hypot(delta.x - lastMoveRenderDelta.x, delta.y - lastMoveRenderDelta.y) >= 1.0 {
+                lastMoveRenderDelta = delta
+                rerenderInlineImage()
+            }
+
+        case let .drawingShape(start, _):
+            inlineGestureState = .drawingShape(start: start, current: docPoint)
+
+        case var .drawingFreehand(points):
+            if let last = points.last, hypot(docPoint.x - last.x, docPoint.y - last.y) >= 1.5 {
+                points.append(docPoint)
+                inlineGestureState = .drawingFreehand(points: points)
+            }
+
+        case .idle:
+            break
+        }
+    }
+
+    private func endInlineAnnotationDrag(currentLocal: DisplayPoint, travel: Double, isDoubleClick: Bool) {
+        guard let tool = activeAnnotationTool else {
+            inlineGestureState = .idle
+            return
+        }
+        let docPoint = localToDocumentPoint(currentLocal)
+
+        switch tool {
+        case .text:
+            inlineGestureState = .idle
+            openInlineTextEditor(at: docPoint)
+            return
+
+        case .counter:
+            inlineGestureState = .idle
+            ensureInlineEditorReady()
+            guard var editor = inlineEditor else { return }
+            let fillColor = palette.color(for: .counter)
+            let radius = max(12.0, 9.0 + inlineStyleState.activeStrokeWidth * 0.65)
+            let node = AnnotationNode(geometry: .counter(
+                center: docPoint,
+                number: editor.nextCounterNumber(),
+                radius: radius,
+                fillColor: fillColor,
+                textColor: InlineAnnotationToolDescriptor.contrastingTextColor(for: fillColor)
+            ))
+            _ = editor.addNode(node)
+            inlineEditor = editor
+            rerenderInlineImage()
+            return
+
+        case .select:
+            if travel < 4 && isDoubleClick,
+               let single = singleSelectedNode,
+               case .text = single.geometry {
+                inlineGestureState = .idle
+                openInlineTextEditor(for: single)
+                return
+            }
+
+        default:
+            break
+        }
+
+        let finishedGesture = inlineGestureState
+        inlineGestureState = .idle
+        lastMoveRenderDelta = .zero
+
+        switch finishedGesture {
+        case let .movingSelection(ids, _, delta):
+            if abs(delta.x) > 0.25 || abs(delta.y) > 0.25, var editor = inlineEditor {
+                _ = editor.moveNodes(ids: ids, dx: delta.x, dy: delta.y)
+                inlineEditor = editor
+            }
+            rerenderInlineImage()
+
+        case let .drawingShape(start, current):
+            if let node = inlineStyleState.makeDraftShapeNode(
+                tool: tool,
+                start: start,
+                current: current,
+                palette: palette,
+                shiftHeld: isShiftPressedDuringDrag
+            ), var editor = inlineEditor {
+                _ = editor.addNode(node)
+                inlineEditor = editor
+                rerenderInlineImage()
+            }
+
+        case let .drawingFreehand(points):
+            if let node = inlineStyleState.makeDraftFreehandNode(
+                tool: tool,
+                points: points,
+                palette: palette
+            ), var editor = inlineEditor {
+                _ = editor.addNode(node)
+                inlineEditor = editor
+                rerenderInlineImage()
+            }
+
+        case .idle:
+            break
+        }
+    }
+
+    private func cropFrameImage(for rect: PointRect) -> CGImage? {
+        let pixelRect = DisplayCoordinateSpace.toPixelRect(
+            rect,
+            relativeTo: frame.logicalRect.origin,
+            scale: frame.scaleFactor
+        )
+        let imageBounds = CGRect(x: 0, y: 0, width: frame.image.width, height: frame.image.height)
+        let clampedCrop = pixelRect.cgRect.intersection(imageBounds).integral
+        guard !clampedCrop.isEmpty else { return nil }
+        return frame.image.cropping(to: clampedCrop)
+    }
+
+    private func ensureInlineEditorReady() {
+        let rect = selection.rect
+        guard !rect.isEmpty else { return }
+        if croppedBaseImage == nil {
+            croppedBaseImage = cropFrameImage(for: rect)
+        }
+        if inlineEditor == nil {
+            let logicalSize: DisplaySize
+            if let cropped = croppedBaseImage {
+                logicalSize = DisplayCoordinateSpace.toDisplaySize(
+                    PixelSize(width: cropped.width, height: cropped.height),
+                    scale: frame.scaleFactor
+                )
+            } else {
+                logicalSize = rect.size
+            }
+            let doc = AnnotationDocument(
+                logicalSize: logicalSize,
+                scaleFactor: frame.scaleFactor,
+                colorGamut: frame.colorGamut,
+                sourceMetadata: CaptureSourceMetadata(
+                    captureKind: selection.activeTarget?.kind ?? .region,
+                    sourceRect: rect
+                ),
+                presentation: CanvasPresentation()
+            )
+            inlineEditor = DocumentEditor(document: doc)
+        }
+    }
+
+    private func refreshCroppedBaseAndInlineRender() {
+        croppedBaseImage = cropFrameImage(for: selection.rect)
+        rerenderInlineImage()
+    }
+
+    private func rerenderInlineImage() {
+        guard let editor = inlineEditor, !editor.document.nodes.isEmpty else {
+            renderedInlineImage = nil
+            return
+        }
+        if croppedBaseImage == nil {
+            croppedBaseImage = cropFrameImage(for: selection.rect)
+        }
+        guard let base = croppedBaseImage else {
+            renderedInlineImage = nil
+            return
+        }
+        var doc = editor.document
+        if case let .movingSelection(ids, _, delta) = inlineGestureState,
+           delta.x != 0 || delta.y != 0 {
+            for index in doc.nodes.indices where ids.contains(doc.nodes[index].id) {
+                doc.nodes[index].geometry = doc.nodes[index].geometry.translated(dx: delta.x, dy: delta.y)
+            }
+        }
+        renderedInlineImage = try? renderer.render(baseImage: base, document: doc, forExport: false)
+    }
+
+    private func resetInlineEditingState() {
+        croppedBaseImage = nil
+        inlineEditor = nil
+        renderedInlineImage = nil
+        inlineGestureState = .idle
+        selectedNodeIDs.removeAll()
+        textDraft = nil
+        lastMoveRenderDelta = .zero
     }
 
     private func refreshHierarchyTargetsIfNeeded(at globalPoint: DisplayPoint, force: Bool) {
@@ -991,6 +1626,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
 private struct CaptureOverlayCanvasView: View {
     @ObservedObject var viewModel: CaptureOverlayViewModel
     @State private var measuredActionBarSize: CGSize = CaptureSelectionActionBarView.defaultBarSize
+    @State private var measuredOptionsBarSize: CGSize = CaptureInlineOptionsBarView.defaultBarSize
 
     private let aspectOptions: [(String, AspectRatioConstraint)] = [
         ("Free", .free),
@@ -1004,12 +1640,39 @@ private struct CaptureOverlayCanvasView: View {
         let canvasSize = viewModel.frame.logicalRect.size.cgSize
         let selectionRect = viewModel.localSelectionRect
         let accentColor = viewModel.selection.isSuperSnipActive ? StudioTheme.amber : StudioTheme.cobalt
+        let isInlineAnnotating = viewModel.activeAnnotationTool != nil
 
         ZStack {
             Image(decorative: viewModel.frame.image, scale: CGFloat(viewModel.frame.scaleFactor.rawValue))
                 .interpolation(.none)
                 .resizable()
                 .frame(width: canvasSize.width, height: canvasSize.height)
+
+            if let rendered = viewModel.renderedInlineImage, !selectionRect.isEmpty {
+                Image(decorative: rendered, scale: CGFloat(viewModel.frame.scaleFactor.rawValue))
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: selectionRect.width, height: selectionRect.height)
+                    .clipped()
+                    .position(x: selectionRect.midX, y: selectionRect.midY)
+                    .allowsHitTesting(false)
+            }
+
+            if isInlineAnnotating, !selectionRect.isEmpty {
+                InlineAnnotationLiveOverlayCanvas(
+                    document: viewModel.inlineEditor?.document,
+                    activeTool: viewModel.activeAnnotationTool,
+                    gestureState: viewModel.inlineGestureState,
+                    selectedNodeIDs: viewModel.selectedNodeIDs,
+                    styleState: viewModel.inlineStyleState,
+                    palette: viewModel.palette,
+                    shiftHeld: viewModel.isShiftPressedDuringDrag
+                )
+                .frame(width: selectionRect.width, height: selectionRect.height)
+                .clipped()
+                .position(x: selectionRect.midX, y: selectionRect.midY)
+                .allowsHitTesting(false)
+            }
 
             Canvas { context, size in
                 let fullRect = CGRect(origin: .zero, size: size)
@@ -1075,39 +1738,89 @@ private struct CaptureOverlayCanvasView: View {
                     }
             )
 
-            let actionBarLayout = CaptureActionBarLayout.compute(
+            let toolbarLayout = CaptureInlineToolbarLayout.compute(
                 selectionRect: PointRect(selectionRect),
-                barSize: DisplaySize(measuredActionBarSize),
-                canvasSize: DisplaySize(canvasSize)
+                primaryBarSize: DisplaySize(measuredActionBarSize),
+                optionsBarSize: isInlineAnnotating ? DisplaySize(measuredOptionsBarSize) : nil,
+                canvasSize: DisplaySize(canvasSize),
+                stackSpacing: 6,
+                reservedBottomHeight: isInlineAnnotating ? 16 : 88
             )
+
+            if let draft = viewModel.textDraft, !selectionRect.isEmpty {
+                inlineTextEditor(draft: draft, selectionRect: selectionRect, canvasSize: canvasSize)
+            }
 
             if !selectionRect.isEmpty {
                 selectionHeaderBadge(
                     for: selectionRect,
                     canvasSize: canvasSize,
                     accent: accentColor,
-                    avoidTopEdge: viewModel.canShowQuickActionBar && actionBarLayout.placement == .aboveSelection
+                    avoidTopEdge: viewModel.canShowQuickActionBar && toolbarLayout.placement == .aboveSelection
                 )
                 .allowsHitTesting(false)
             }
 
             if viewModel.canShowQuickActionBar {
-                selectionActionBar(layout: actionBarLayout)
+                selectionToolbarStack(layout: toolbarLayout)
             }
 
-            if !viewModel.magnifierConfig.isHidden {
+            if !viewModel.magnifierConfig.isHidden && !isInlineAnnotating {
                 loupeView(canvasSize: canvasSize)
                     .allowsHitTesting(false)
             }
 
-            VStack {
-                Spacer()
-                bottomControlPill
-                    .padding(.bottom, 28)
+            if !isInlineAnnotating {
+                VStack {
+                    Spacer()
+                    bottomControlPill
+                        .padding(.bottom, 28)
+                }
+                .frame(width: canvasSize.width, height: canvasSize.height)
             }
-            .frame(width: canvasSize.width, height: canvasSize.height)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+
+    private func inlineTextEditor(
+        draft: InlineTextDraftState,
+        selectionRect: CGRect,
+        canvasSize: CGSize
+    ) -> some View {
+        let cardWidth: CGFloat = 268
+        let cardHeight: CGFloat = draft.useBackgroundFill ? 174 : 150
+        let anchorX = selectionRect.minX + CGFloat(draft.origin.x)
+        let anchorY = selectionRect.minY + CGFloat(draft.origin.y)
+        let posX = min(
+            max(anchorX + cardWidth / 2, cardWidth / 2 + 12),
+            max(cardWidth / 2 + 12, canvasSize.width - cardWidth / 2 - 12)
+        )
+        let posY = min(
+            max(anchorY + cardHeight / 2 + 10, cardHeight / 2 + 12),
+            max(cardHeight / 2 + 12, canvasSize.height - cardHeight / 2 - 12)
+        )
+
+        return InlineCaptureTextEditorView(
+            draft: Binding(
+                get: { viewModel.textDraft ?? draft },
+                set: { viewModel.textDraft = $0 }
+            ),
+            onStyleChanged: { fontSize, isBold, useFill, background in
+                viewModel.syncStyleStateFromTextDraft(
+                    fontSize: fontSize,
+                    isBold: isBold,
+                    useFill: useFill,
+                    background: background
+                )
+            },
+            onCancel: {
+                viewModel.cancelTextDraft()
+            },
+            onCommit: {
+                viewModel.commitTextDraft()
+            }
+        )
+        .position(x: posX, y: posY)
     }
 
     private func selectionHeaderBadge(
@@ -1119,7 +1832,7 @@ private struct CaptureOverlayCanvasView: View {
         let badgeY = (!avoidTopEdge && rect.minY > 34)
             ? rect.minY - 18
             : min(rect.minY + 18, canvasSize.height - 20)
-        let badgeX = min(max(rect.minX + 96, 108), max(108, canvasSize.width - 140))
+        let badgeX = min(max(rect.minX + 108, 114), max(114, canvasSize.width - 140))
 
         return HStack(spacing: 8) {
             if let dim = viewModel.activeDimensionLabel {
@@ -1131,7 +1844,11 @@ private struct CaptureOverlayCanvasView: View {
             if let targetBadge = viewModel.activeTargetBadge {
                 Text(targetBadge)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(accent == StudioTheme.amber ? StudioTheme.amber : Color.white.opacity(0.78))
+                    .foregroundStyle(
+                        (accent == StudioTheme.amber || viewModel.activeAnnotationTool != nil)
+                            ? StudioTheme.amber
+                            : Color.white.opacity(0.78)
+                    )
                     .lineLimit(1)
             }
         }
@@ -1145,23 +1862,76 @@ private struct CaptureOverlayCanvasView: View {
         .position(x: badgeX, y: badgeY)
     }
 
-    private func selectionActionBar(layout: CaptureActionBarLayoutResult) -> some View {
-        CaptureSelectionActionBarView(
-            defaultAction: viewModel.defaultCompletionAction,
-            onSelectAction: { action in
-                viewModel.confirmSelection(action: action)
-            },
-            onCancel: {
-                viewModel.onCancel()
-            }
+    private func selectionToolbarStack(layout: CaptureInlineToolbarLayoutResult) -> some View {
+        let paletteBinding = Binding<ColorPalette>(
+            get: { viewModel.palette },
+            set: { viewModel.updatePalette($0) }
         )
-        .onPreferenceChange(CaptureActionBarSizePreferenceKey.self) { newSize in
-            if abs(newSize.width - measuredActionBarSize.width) > 0.5
-                || abs(newSize.height - measuredActionBarSize.height) > 0.5 {
-                measuredActionBarSize = newSize
+
+        return StudioGlassGroup(spacing: 6) {
+            ZStack {
+                CaptureSelectionActionBarView(
+                    activeTool: viewModel.activeAnnotationTool,
+                    canUndo: viewModel.canInlineUndo,
+                    canRedo: viewModel.canInlineRedo,
+                    defaultAction: viewModel.defaultCompletionAction,
+                    onToggleTool: { tool in
+                        viewModel.toggleAnnotationTool(tool)
+                    },
+                    onUndo: {
+                        viewModel.performInlineUndo()
+                    },
+                    onRedo: {
+                        viewModel.performInlineRedo()
+                    },
+                    onSelectAction: { action in
+                        viewModel.confirmSelection(action: action)
+                    },
+                    onCancel: {
+                        viewModel.onCancel()
+                    }
+                )
+                .onPreferenceChange(CaptureActionBarSizePreferenceKey.self) { newSize in
+                    if abs(newSize.width - measuredActionBarSize.width) > 0.5
+                        || abs(newSize.height - measuredActionBarSize.height) > 0.5 {
+                        measuredActionBarSize = newSize
+                    }
+                }
+                .position(x: layout.primaryCenter.x, y: layout.primaryCenter.y)
+
+                if let activeTool = viewModel.activeAnnotationTool,
+                   let optionsCenter = layout.optionsCenter {
+                    CaptureInlineOptionsBarView(
+                        activeTool: activeTool,
+                        styleState: $viewModel.inlineStyleState,
+                        palette: paletteBinding,
+                        selectedNodeIDs: viewModel.selectedNodeIDs,
+                        singleSelectedNode: viewModel.singleSelectedNode,
+                        totalEditCount: viewModel.inlineEditCount,
+                        nextCounterNumber: viewModel.nextCounterNumber,
+                        onRecolorSelection: { color in
+                            viewModel.applyColorToSelectedNodes(color)
+                        },
+                        onEditSelectedText: { node in
+                            viewModel.openInlineTextEditor(for: node)
+                        },
+                        onDeleteSelection: {
+                            viewModel.deleteSelectedNodes()
+                        },
+                        onSyncTextDraftStyle: {
+                            viewModel.syncTextDraftFromStyleState()
+                        }
+                    )
+                    .onPreferenceChange(CaptureInlineOptionsBarSizePreferenceKey.self) { newSize in
+                        if abs(newSize.width - measuredOptionsBarSize.width) > 0.5
+                            || abs(newSize.height - measuredOptionsBarSize.height) > 0.5 {
+                            measuredOptionsBarSize = newSize
+                        }
+                    }
+                    .position(x: optionsCenter.x, y: optionsCenter.y)
+                }
             }
         }
-        .position(x: layout.center.x, y: layout.center.y)
     }
 
     private func loupeView(canvasSize: CGSize) -> some View {
@@ -1333,161 +2103,19 @@ private struct CaptureOverlayCanvasView: View {
     }
 }
 
-private struct CaptureActionBarSizePreferenceKey: PreferenceKey {
-    static let defaultValue = CGSize(width: 506, height: 38)
-
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let next = nextValue()
-        if next.width > 0 && next.height > 0 {
-            value = next
-        }
-    }
-}
-
-private struct CaptureSelectionActionBarView: View {
-    nonisolated static let defaultBarSize = CaptureActionBarSizePreferenceKey.defaultValue
-
-    private static let quickAnnotateTools: [(symbol: String, help: String, tool: AnnotationToolKind)] = [
-        ("rectangle", "Rectangle", .rectangle),
-        ("circle", "Ellipse", .ellipse),
-        ("arrow.up.right", "Arrow", .arrow),
-        ("pencil.tip", "Pencil", .pencil),
-        ("checkerboard.rectangle", "Mosaic Redact", .mosaic),
-        ("textformat", "Text", .text)
-    ]
-
-    private static let quickUtilityActions: [(symbol: String, help: String, action: CaptureOverlayCompletionAction)] = [
-        ("pin.fill", "Pin to Screen (⌘P)", .pin),
-        ("text.viewfinder", "Extract Text / OCR (⌘O)", .ocr),
-        ("qrcode.viewfinder", "Decode QR / Barcode", .qr),
-        ("square.and.arrow.down", "Save As… (⌘S)", .save),
-        ("doc.on.doc", "Copy Image (⌘C)", .copy)
-    ]
-
-    let defaultAction: CaptureOverlayCompletionAction
-    let onSelectAction: (CaptureOverlayCompletionAction) -> Void
-    let onCancel: () -> Void
-
-    var body: some View {
-        StudioGlassGroup(spacing: 6) {
-            HStack(spacing: 6) {
-                HStack(spacing: 2) {
-                    ForEach(Self.quickAnnotateTools, id: \.tool) { item in
-                        StudioDarkroomIconButton(
-                            symbol: item.symbol,
-                            help: item.help,
-                            size: 28
-                        ) {
-                            onSelectAction(.annotate(initialTool: item.tool))
-                        }
-                    }
-                }
-
-                barDivider
-
-                HStack(spacing: 2) {
-                    ForEach(Self.quickUtilityActions, id: \.symbol) { item in
-                        StudioDarkroomIconButton(
-                            symbol: item.symbol,
-                            help: item.help,
-                            size: 28
-                        ) {
-                            onSelectAction(item.action)
-                        }
-                    }
-                }
-
-                barDivider
-
-                HStack(spacing: 4) {
-                    StudioDarkroomIconButton(
-                        symbol: "xmark",
-                        help: "Cancel (Esc)",
-                        size: 28,
-                        action: onCancel
-                    )
-
-                    CaptureActionPrimaryButton(
-                        title: defaultAction.confirmTitle,
-                        help: "Confirm (Return)"
-                    ) {
-                        onSelectAction(defaultAction)
-                    }
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .fixedSize()
-            .studioFloatingChrome(cornerRadius: 11, darkroomBacked: true)
-            .shadow(color: .black.opacity(0.44), radius: 16, y: 6)
-            .background(
-                GeometryReader { proxy in
-                    Color.clear.preference(key: CaptureActionBarSizePreferenceKey.self, value: proxy.size)
-                }
-            )
-        }
-    }
-
-    private var barDivider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.16))
-            .frame(width: 1, height: 18)
-    }
-}
-
-private struct CaptureActionPrimaryButton: View {
-    let title: String
-    let help: String
-    let action: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10.5, weight: .bold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                KeycapBadge("↵", onDarkSurface: true)
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 9)
-            .padding(.trailing, 5)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(StudioTheme.cobalt)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.white.opacity(isHovered ? 0.14 : 0))
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.10)) {
-                isHovered = hovering
-            }
-        }
-        .help(help)
-        .accessibilityLabel("\(title) — \(help)")
-    }
-}
-
 #if DEBUG
 public struct CaptureOverlayBarAuditPreview: View {
     private let defaultAction: CaptureOverlayCompletionAction
     @State private var measuredActionBarSize: CGSize = CaptureSelectionActionBarView.defaultBarSize
 
-    public init(defaultAction: CaptureOverlayCompletionAction = .annotate(initialTool: nil)) {
+    public init(defaultAction: CaptureOverlayCompletionAction = .copy) {
         self.defaultAction = defaultAction
     }
 
     public var body: some View {
         GeometryReader { proxy in
             let canvasSize = proxy.size
-            let selectionWidth = min(max(canvasSize.width * 0.62, 520), max(520, canvasSize.width - 140))
+            let selectionWidth = min(max(canvasSize.width * 0.65, 580), max(580, canvasSize.width - 120))
             let selectionHeight = min(max(canvasSize.height * 0.50, 260), max(260, canvasSize.height - 210))
             let selectionRect = CGRect(
                 x: ((canvasSize.width - selectionWidth) / 2).rounded(),
@@ -1558,18 +2186,26 @@ public struct CaptureOverlayBarAuditPreview: View {
                     y: max(22, selectionRect.minY - 18)
                 )
 
-                CaptureSelectionActionBarView(
-                    defaultAction: defaultAction,
-                    onSelectAction: { _ in },
-                    onCancel: {}
-                )
-                .onPreferenceChange(CaptureActionBarSizePreferenceKey.self) { newSize in
-                    if abs(newSize.width - measuredActionBarSize.width) > 0.5
-                        || abs(newSize.height - measuredActionBarSize.height) > 0.5 {
-                        measuredActionBarSize = newSize
+                StudioGlassGroup(spacing: 6) {
+                    CaptureSelectionActionBarView(
+                        activeTool: nil,
+                        canUndo: false,
+                        canRedo: false,
+                        defaultAction: defaultAction,
+                        onToggleTool: { _ in },
+                        onUndo: {},
+                        onRedo: {},
+                        onSelectAction: { _ in },
+                        onCancel: {}
+                    )
+                    .onPreferenceChange(CaptureActionBarSizePreferenceKey.self) { newSize in
+                        if abs(newSize.width - measuredActionBarSize.width) > 0.5
+                            || abs(newSize.height - measuredActionBarSize.height) > 0.5 {
+                            measuredActionBarSize = newSize
+                        }
                     }
+                    .position(x: layout.center.x, y: layout.center.y)
                 }
-                .position(x: layout.center.x, y: layout.center.y)
             }
             .frame(width: canvasSize.width, height: canvasSize.height)
         }

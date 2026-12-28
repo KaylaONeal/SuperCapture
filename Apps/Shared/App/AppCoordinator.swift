@@ -355,7 +355,7 @@ public final class AppCoordinator: ObservableObject {
 
     private func startRegionCapture(
         mode: CaptureMode,
-        postAction: CaptureOverlayCompletionAction = .annotate(initialTool: nil)
+        postAction: CaptureOverlayCompletionAction = .copy
     ) {
         let prefs = preferencesStore.preferences
         Task { [weak self] in
@@ -376,6 +376,9 @@ public final class AppCoordinator: ObservableObject {
                     initialMode: mode,
                     initialAspectRatio: .free,
                     defaultCompletionAction: postAction,
+                    onPaletteChange: { [weak self] updatedPalette in
+                        self?.preferencesStore.preferences.palette = updatedPalette
+                    },
                     onCancel: {},
                     onCompleteAction: { [weak self] croppedImage, document, chosenAction in
                         self?.handleCompletedCapture(image: croppedImage, document: document, postAction: chosenAction)
@@ -489,9 +492,23 @@ public final class AppCoordinator: ObservableObject {
         case .pin:
             pinDocument(document, baseImage: image)
         case .copy:
-            copyRendered(document: document, baseImage: image, asFile: false)
+            if copyRendered(document: document, baseImage: image, asFile: false) {
+                hudController.showNotice(
+                    "Copied to clipboard",
+                    symbol: "checkmark.circle.fill",
+                    tint: StudioTheme.emerald,
+                    durationSeconds: 1.3
+                )
+            }
         case .copyAsFile:
-            copyRendered(document: document, baseImage: image, asFile: true)
+            if copyRendered(document: document, baseImage: image, asFile: true) {
+                hudController.showNotice(
+                    "Copied file",
+                    symbol: "checkmark.circle.fill",
+                    tint: StudioTheme.emerald,
+                    durationSeconds: 1.3
+                )
+            }
         case .save:
             saveRenderedInteractive(document: document, baseImage: image)
         case .ocr:
@@ -888,8 +905,11 @@ public final class AppCoordinator: ObservableObject {
         return try? renderer.render(baseImage: base, document: doc, forExport: true)
     }
 
-    private func copyRendered(document: AnnotationDocument, baseImage: CGImage?, asFile: Bool) {
-        guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: true) else { return }
+    @discardableResult
+    private func copyRendered(document: AnnotationDocument, baseImage: CGImage?, asFile: Bool) -> Bool {
+        guard let rendered = try? renderer.render(baseImage: baseImage, document: document, forExport: true) else {
+            return false
+        }
         updateHistorySidecarIfPresent(document)
         let format = preferencesStore.preferences.autoSave.format
         let filename = renderFilename(for: document)
@@ -901,6 +921,7 @@ public final class AppCoordinator: ObservableObject {
         if preferencesStore.preferences.quickSaveOnCopy {
             autoSaveDocument(document, baseImage: baseImage)
         }
+        return true
     }
 
     private func saveRenderedInteractive(document: AnnotationDocument, baseImage: CGImage?) {
@@ -1100,7 +1121,7 @@ public final class AppCoordinator: ObservableObject {
         case let .capture(options):
             switch options.target {
             case .interactive:
-                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .annotate(initialTool: nil)))
+                let post: CaptureOverlayCompletionAction = options.runOCR ? .ocr : (options.scanQR ? .qr : (options.pinResult ? .pin : .copy))
                 if options.delaySeconds > 0 {
                     startDelayedCapture(seconds: options.delaySeconds)
                 } else {

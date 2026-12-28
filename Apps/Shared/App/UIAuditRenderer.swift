@@ -125,11 +125,12 @@ enum UIAuditRenderer {
             let appearance = NSAppearance(named: appearanceName)
             NSApp.appearance = appearance
 
-            // 1. Settings
             let settingsView = SettingsView(
                 store: coordinator.preferencesStore,
                 channel: coordinator.capabilityProvider.channel,
                 entitlementState: .trialActive(daysRemaining: 11, expiresAt: now.addingTimeInterval(11 * 86_400)),
+                initialSection: .general,
+                launchAtLoginStatus: .enabled,
                 onSelectAutoSaveFolder: {},
                 onExportPalette: {},
                 onImportPalette: {},
@@ -145,6 +146,28 @@ enum UIAuditRenderer {
                 transparentTitlebar: false,
                 appearance: appearance,
                 to: outputDirectory.appendingPathComponent("01-settings-\(modeLabel).png")
+            )
+
+            let settingsHotkeysView = SettingsView(
+                store: coordinator.preferencesStore,
+                channel: coordinator.capabilityProvider.channel,
+                entitlementState: .trialActive(daysRemaining: 11, expiresAt: now.addingTimeInterval(11 * 86_400)),
+                initialSection: .hotkeys,
+                onSelectAutoSaveFolder: {},
+                onExportPalette: {},
+                onImportPalette: {},
+                onOpenPermissions: {},
+                onOpenPaywall: {},
+                onPurgeHistory: {}
+            )
+            await renderSnapshot(
+                view: settingsHotkeysView,
+                title: "SuperCapture Settings",
+                size: NSSize(width: 680, height: 690),
+                resizable: true,
+                transparentTitlebar: false,
+                appearance: appearance,
+                to: outputDirectory.appendingPathComponent("01b-settings-hotkeys-\(modeLabel).png")
             )
 
             // 2. Capture History (populated)
@@ -321,9 +344,8 @@ enum UIAuditRenderer {
             to: outputDirectory.appendingPathComponent("08-history-empty-dark.png")
         )
 
-        // 9. Snipaste-style Capture Selection Action Bar
         NSApp.appearance = darkAppearance
-        let captureBarPreview = CaptureOverlayBarAuditPreview()
+        let captureBarPreview = CaptureOverlayBarAuditPreview(defaultAction: .copy)
         await renderSnapshot(
             view: captureBarPreview,
             title: "Capture Selection Action Bar",
@@ -333,6 +355,18 @@ enum UIAuditRenderer {
             darkroomWindow: true,
             appearance: darkAppearance,
             to: outputDirectory.appendingPathComponent("09-capture-snipaste-bar.png")
+        )
+
+        let captureInlinePreview = CaptureOverlayInlineAuditPreview(renderer: coordinator.renderer)
+        await renderSnapshot(
+            view: captureInlinePreview,
+            title: "Capture Inline Annotation",
+            size: NSSize(width: 960, height: 580),
+            resizable: true,
+            transparentTitlebar: true,
+            darkroomWindow: true,
+            appearance: darkAppearance,
+            to: outputDirectory.appendingPathComponent("09b-capture-inline-annotate.png")
         )
 
         // 10. Collaborative Whiteboard Studio (with live PIN badge & remote cursors)

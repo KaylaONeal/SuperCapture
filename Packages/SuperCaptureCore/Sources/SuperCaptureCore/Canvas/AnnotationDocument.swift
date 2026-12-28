@@ -265,6 +265,21 @@ public struct DocumentEditor: Codable, Hashable, Sendable {
         return commit(next)
     }
 
+    public mutating func rebase(originDeltaX dx: Double, originDeltaY dy: Double, newLogicalSize: DisplaySize) {
+        let shouldTranslate = dx != 0 || dy != 0
+        for index in history.indices {
+            var snapshot = history[index]
+            if shouldTranslate {
+                for nodeIndex in snapshot.nodes.indices {
+                    snapshot.nodes[nodeIndex].geometry = snapshot.nodes[nodeIndex].geometry.translated(dx: dx, dy: dy)
+                }
+            }
+            snapshot.logicalSize = newLogicalSize
+            snapshot.sourceMetadata.sourceRect.size = newLogicalSize
+            history[index] = snapshot
+        }
+    }
+
     @discardableResult
     public mutating func applyRemoteDocument(_ remote: AnnotationDocument) -> Bool {
         let current = document

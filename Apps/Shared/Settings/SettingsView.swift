@@ -20,7 +20,7 @@ public struct SettingsView: View {
     public let onOpenLoginItemsSettings: () -> Void
     public let onRefreshLaunchAtLogin: () -> Void
 
-    @State private var selectedSection: SettingsSection? = .general
+    @State private var selectedSection: SettingsSection?
     @State private var newIgnoredBundleID = ""
     @State private var newPrivacyBundleID = ""
     @State private var showPurgeConfirm = false
@@ -28,7 +28,7 @@ public struct SettingsView: View {
     @State private var hotkeyStatusNotice: String?
     @State private var hotkeyStatusIsError = false
 
-    private enum SettingsSection: String, CaseIterable, Identifiable {
+    public enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case general = "General"
         case capture = "Capture & Loupe"
         case hotkeys = "Hotkeys"
@@ -36,7 +36,7 @@ public struct SettingsView: View {
         case palette = "Palette"
         case edition = "Edition & Pro"
 
-        var id: String { rawValue }
+        public var id: String { rawValue }
 
         var symbol: String {
             switch self {
@@ -65,6 +65,7 @@ public struct SettingsView: View {
         store: PreferencesStore,
         channel: DistributionChannel,
         entitlementState: EntitlementState,
+        initialSection: SettingsSection = .general,
         failedHotkeyActions: Set<HotkeyAction> = [],
         launchAtLoginStatus: LaunchAtLoginStatus = .disabled,
         launchAtLoginError: String? = nil,
@@ -82,6 +83,7 @@ public struct SettingsView: View {
         self.store = store
         self.channel = channel
         self.entitlementState = entitlementState
+        self._selectedSection = State(initialValue: initialSection)
         self.failedHotkeyActions = failedHotkeyActions
         self.launchAtLoginStatus = launchAtLoginStatus
         self.launchAtLoginError = launchAtLoginError
