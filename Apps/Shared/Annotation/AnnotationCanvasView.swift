@@ -76,12 +76,9 @@ private struct CanvasViewportMetrics {
 
     static func compute(containerSize: CGSize, document: AnnotationDocument, renderedImage: CGImage?, zoomMultiplier: Double = 1.0) -> CanvasViewportMetrics {
         let scale = document.scaleFactor.rawValue
-        let shadowPad = document.presentation.shadow.isEnabled ? document.presentation.shadow.padding : 0
-        let backdrop = document.presentation.backdrop
-        let backdropPad = backdrop.isEnabled ? backdrop.padding : 0
-        let chromeTop = (backdrop.isEnabled && backdrop.showWindowChrome) ? 28.0 : 0
-        let offsetX = shadowPad + backdropPad
-        let offsetY = shadowPad + backdropPad + chromeTop
+        let layoutMetrics = document.presentation.layoutMetrics
+        let offsetX = layoutMetrics.contentOriginOffset.x
+        let offsetY = layoutMetrics.contentOriginOffset.y
         let cropOrigin: DisplayPoint
         let contentLogical: DisplaySize
         if let crop = document.presentation.cropRect {
@@ -98,8 +95,9 @@ private struct CanvasViewportMetrics {
             totalLogicalWidth = max(1, Double(renderedImage.width) / scale)
             totalLogicalHeight = max(1, Double(renderedImage.height) / scale)
         } else {
-            totalLogicalWidth = max(1, contentLogical.width + offsetX * 2)
-            totalLogicalHeight = max(1, contentLogical.height + (shadowPad + backdropPad) * 2 + chromeTop)
+            let fallbackTotal = layoutMetrics.totalLogicalSize(for: contentLogical)
+            totalLogicalWidth = max(1, fallbackTotal.width)
+            totalLogicalHeight = max(1, fallbackTotal.height)
         }
 
         let availW = max(120, containerSize.width - 48)

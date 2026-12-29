@@ -486,6 +486,25 @@ public struct BorderSpec: Codable, Hashable, Sendable {
     }
 }
 
+public struct CanvasPresentationLayoutMetrics: Hashable, Sendable {
+    public let outerPadding: Double
+    public let windowChromeHeight: Double
+    public let contentOriginOffset: DisplayPoint
+
+    public init(outerPadding: Double, windowChromeHeight: Double) {
+        self.outerPadding = outerPadding
+        self.windowChromeHeight = windowChromeHeight
+        self.contentOriginOffset = DisplayPoint(x: outerPadding, y: outerPadding + windowChromeHeight)
+    }
+
+    public func totalLogicalSize(for contentSize: DisplaySize) -> DisplaySize {
+        DisplaySize(
+            width: contentSize.width + outerPadding * 2,
+            height: contentSize.height + outerPadding * 2 + windowChromeHeight
+        )
+    }
+}
+
 public struct CanvasPresentation: Codable, Hashable, Sendable {
     public var cropRect: PixelRect?
     public var cornerRadius: Double
@@ -496,6 +515,17 @@ public struct CanvasPresentation: Codable, Hashable, Sendable {
     public var colorInverted: Bool
     public var whiteboardMode: WhiteboardMode
     public var alphaBackground: AlphaBackgroundMode
+
+    public var layoutMetrics: CanvasPresentationLayoutMetrics {
+        let shadowPad = shadow.isEnabled ? shadow.padding : 0
+        let backdropPad = backdrop.isEnabled ? backdrop.padding : 0
+        let outerPadding = max(shadowPad, backdropPad)
+        let windowChromeHeight = (backdrop.isEnabled && backdrop.showWindowChrome) ? 28.0 : 0
+        return CanvasPresentationLayoutMetrics(
+            outerPadding: outerPadding,
+            windowChromeHeight: windowChromeHeight
+        )
+    }
 
     public init(
         cropRect: PixelRect? = nil,

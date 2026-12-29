@@ -18,12 +18,16 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
     private var cliServerSocket: Int32 = -1
     private var cliAcceptSource: DispatchSourceRead?
     private var cliCommandHandlerBox: CLICommandHandlerBox?
+    private var ownsCLISocket = false
+    private let socketPath: String
 
     public static var cliSocketPath: String {
         "/tmp/supercapture-\(getuid()).sock"
     }
 
-    public init() {}
+    public init(cliSocketPath: String = DirectCapabilityProvider.cliSocketPath) {
+        self.socketPath = cliSocketPath
+    }
 
     public func requestAccessibilityPrompt() {
         let promptKey = "AXTrustedCheckOptionPrompt" as CFString
@@ -226,7 +230,7 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             return
         }
         stopCLIAutomationServer()
-        let path = Self.cliSocketPath
+        let path = socketPath
         unlink(path)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -247,9 +251,16 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
                 bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bindResult == 0, chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
+        guard bindResult == 0 else {
+            close(fd)
+            return
+        }
+        ownsCLISocket = true
+
+        guard chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
             close(fd)
             unlink(path)
+            ownsCLISocket = false
             return
         }
 
@@ -341,7 +352,10 @@ public final class DirectCapabilityProvider: DistributionCapabilityProvider {
             close(cliServerSocket)
             cliServerSocket = -1
         }
-        unlink(Self.cliSocketPath)
+        if ownsCLISocket {
+            unlink(socketPath)
+            ownsCLISocket = false
+        }
     }
 }
 

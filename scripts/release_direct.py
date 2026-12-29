@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -18,7 +19,6 @@ BUNDLE_ID = "io.github.kaylaoneal.SuperCapture.direct"
 DEV_ID_IDENTITY = "Developer ID Application: hunan bage intelligent technology Co., LTD (76F7XS4UG9)"
 RELEASE_LOCK = pathlib.Path.home() / ".config/yxh-release/release.lock"
 ASC_LAUNCHER = pathlib.Path.home() / ".config/apple-release/bin/asc-infra.py"
-VERSION = "1.0.0"
 
 
 @contextlib.contextmanager
@@ -122,6 +122,15 @@ def main():
         if out_dir.exists():
             shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        if derived.exists():
+            shutil.rmtree(derived)
+
+        git_commit = run(["git", "rev-parse", "HEAD"], capture=True).strip()
+        git_short = run(["git", "rev-parse", "--short", "HEAD"], capture=True).strip()
+        git_branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture=True).strip()
+        git_dirty = bool(run(["git", "status", "--porcelain"], capture=True).strip())
+        built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
         print("=== 1. Running SuperCaptureCore tests (-warnings-as-errors) ===")
         run(["swift", "test", "-Xswiftc", "-warnings-as-errors"], cwd=ROOT / "Packages/SuperCaptureCore")
 
@@ -186,9 +195,27 @@ def main():
         ))
         if ent.get("com.apple.security.get-task-allow"):
             raise RuntimeError("Release Direct app unexpectedly has get-task-allow")
+        if ent.get("com.apple.security.app-sandbox"):
+            raise RuntimeError("Release Direct app unexpectedly has app-sandbox enabled")
+        if ent.get("com.apple.security.automation.apple-events") is not True:
+            raise RuntimeError("Release Direct app missing com.apple.security.automation.apple-events")
+
+        if not (staged_app / "Contents/Resources/PrivacyInfo.xcprivacy").is_file():
+            raise RuntimeError("Release Direct app missing Contents/Resources/PrivacyInfo.xcprivacy")
+        if (staged_app / "Contents/Resources/SuperCapture.storekit").exists():
+            raise RuntimeError("Release Direct app unexpectedly contains SuperCapture.storekit")
+
+        info_plist = plistlib.loads((staged_app / "Contents/Info.plist").read_bytes())
+        version = str(info_plist["CFBundleShortVersionString"])
+        build_number = str(info_plist["CFBundleVersion"])
+        artifact_stem = f"SuperCapture-Direct-{version}-b{build_number}-{git_short}-universal"
+
+        print("=== 3b. Verifying signed Release Direct bundle (--self-test & CLI --version) ===")
+        run([str(app_bin), "--self-test"])
+        run([str(cli_bin), "--version"])
 
         print("=== 4. Creating signed DMG ===")
-        dmg_path = out_dir / f"SuperCapture-Direct-{VERSION}-universal.dmg"
+        dmg_path = out_dir / f"{artifact_stem}.dmg"
         with tempfile.TemporaryDirectory(prefix="sc-dmg-", dir=str(out_dir)) as tmp:
             stage = pathlib.Path(tmp)
             shutil.copytree(staged_app, stage / "SuperCapture Direct.app", symlinks=True)
@@ -232,7 +259,7 @@ def main():
             run(["spctl", "-a", "-vv", "--type", "open", "--context", "context:primary-signature", str(dmg_path)])
 
         print("=== 8. Creating ZIP of stapled .app and SHA256SUMS.txt ===")
-        zip_path = out_dir / f"SuperCapture-Direct-{VERSION}-universal.zip"
+        zip_path = out_dir / f"{artifact_stem}.zip"
         run(["ditto", "-c", "-k", "--keepParent", str(staged_app), str(zip_path)])
 
         checksums = [
@@ -244,9 +271,14 @@ def main():
 
         receipt = {
             "edition": "direct",
-            "version": VERSION,
+            "version": version,
+            "buildNumber": build_number,
             "bundleId": BUNDLE_ID,
             "teamId": TEAM_ID,
+            "gitCommit": git_commit,
+            "gitBranch": git_branch,
+            "gitDirty": git_dirty,
+            "builtAt": built_at,
             "architectures": ["arm64", "x86_64"],
             "notary": notary_receipt,
             "artifacts": {

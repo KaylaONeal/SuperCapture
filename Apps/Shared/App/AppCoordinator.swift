@@ -53,9 +53,12 @@ public final class AppCoordinator: ObservableObject {
     private let firstInstallDateKey = "io.github.kaylaoneal.SuperCapture.installDate"
     private let lastObservedDateKey = "io.github.kaylaoneal.SuperCapture.lastObservedDate"
 
-    public init(capabilityProvider: any DistributionCapabilityProvider) {
+    public init(
+        capabilityProvider: any DistributionCapabilityProvider,
+        preferencesStore: PreferencesStore = PreferencesStore()
+    ) {
         self.capabilityProvider = capabilityProvider
-        self.preferencesStore = PreferencesStore()
+        self.preferencesStore = preferencesStore
         self.renderer = CanvasRenderer()
         self.visionAnalyzer = VisionAnalyzer()
         self.captureEngine = ScreenCaptureEngine()
@@ -127,7 +130,7 @@ public final class AppCoordinator: ObservableObject {
         StudioTheme.applyAppearance(preferencesStore.preferences.appearance)
         setupMenuBar()
         bindPreferences()
-        reapplyHotkeysAndAutomation()
+        reapplyHotkeysAndAutomation(using: preferencesStore.preferences)
         refreshHistoryList()
 
         ocrPrewarmTask?.cancel()
@@ -196,12 +199,8 @@ public final class AppCoordinator: ObservableObject {
             .dropFirst()
             .sink { [weak self] updated in
                 guard let self else { return }
-                if updated.trayMouseBindings != updated.trayMouseBindings.ensuringMenuReachable {
-                    self.preferencesStore.preferences.trayMouseBindings = updated.trayMouseBindings.ensuringMenuReachable
-                    return
-                }
                 StudioTheme.applyAppearance(updated.appearance)
-                self.reapplyHotkeysAndAutomation()
+                self.reapplyHotkeysAndAutomation(using: updated)
                 Task {
                     await self.historyStore.updateConfig(updated.autoSave)
                 }
@@ -209,8 +208,7 @@ public final class AppCoordinator: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func reapplyHotkeysAndAutomation() {
-        let prefs = preferencesStore.preferences
+    private func reapplyHotkeysAndAutomation(using prefs: AppPreferences) {
         hotkeyManager.configure(
             hotkeys: prefs.hotkeys,
             ignoredBundleIDs: prefs.ignoredHotkeyBundleIDs
@@ -1978,13 +1976,108 @@ public final class AppCoordinator: ObservableObject {
         }
         pinnedWindowController.closeAll()
 
+        var failures: [String] = []
+
+        let suiteName = "io.github.kaylaoneal.SuperCapture.selftest.\(UUID().uuidString)"
+        let ephemeralDefaults = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        defer {
+            ephemeralDefaults.removePersistentDomain(forName: suiteName)
+        }
+        let ephemeralStore = PreferencesStore(defaults: ephemeralDefaults)
+        let ephemeralCoordinator = AppCoordinator(
+            capabilityProvider: SelfTestCapabilityProvider(channel: channel),
+            preferencesStore: ephemeralStore
+        )
+        defer {
+            ephemeralCoordinator.shutdown()
+        }
+        ephemeralCoordinator.bindPreferences()
+        ephemeralCoordinator.reapplyHotkeysAndAutomation(using: ephemeralStore.preferences)
+
+        let customCombo = KeyCombo(
+            keyCode: 40,
+            modifiers: CarbonModifierFlags([.option, .command]).rawValue,
+            displayLabel: "⌥⌘K"
+        )
+        ephemeralStore.preferences.hotkeys[.captureRegion] = customCombo
+        let observedAfterAssign = ephemeralCoordinator.hotkeyManager.activeConfiguredHotkeys[.captureRegion]
+        if observedAfterAssign != customCombo {
+            failures.append("Hotkey update lag: expected \(customCombo.displayLabel), got \(observedAfterAssign?.displayLabel ?? "nil")")
+        }
+
+        ephemeralStore.preferences.hotkeys.removeValue(forKey: .captureRegion)
+        if let residual = ephemeralCoordinator.hotkeyManager.activeConfiguredHotkeys[.captureRegion] {
+            failures.append("Hotkey clear lag: expected nil, got \(residual.displayLabel)")
+        }
+
+        ephemeralStore.preferences.trayMouseBindings = TrayMouseBindings(
+            leftClick: .captureRegion,
+            rightClick: .captureRegion,
+            middleClick: .captureRegion,
+            optionLeftClick: .captureRegion
+        )
+        if !ephemeralStore.preferences.trayMouseBindings.hasMenuAccess {
+            failures.append("TrayMouseBindings normalization failed: menu is unreachable (\(ephemeralStore.preferences.trayMouseBindings))")
+        }
+
+        let cliSocketOwnershipStatus: String
+        #if DISTRIBUTION_DIRECT
+        cliSocketOwnershipStatus = "true"
+        let tmpSocketPath = "/tmp/supercapture-selftest-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString.prefix(8)).sock"
+        defer {
+            unlink(tmpSocketPath)
+        }
+        let providerA = DirectCapabilityProvider(cliSocketPath: tmpSocketPath)
+        let providerB = DirectCapabilityProvider(cliSocketPath: tmpSocketPath)
+        providerA.startCLIAutomationServer { _ in "OK: A" }
+        providerA.stopCLIAutomationServer()
+        providerB.startCLIAutomationServer { _ in "OK: B" }
+        providerA.stopCLIAutomationServer()
+        if !FileManager.default.fileExists(atPath: tmpSocketPath) {
+            failures.append("Direct CLI socket clobbered by stale providerA.stopCLIAutomationServer() at \(tmpSocketPath)")
+        }
+        providerB.stopCLIAutomationServer()
+        if FileManager.default.fileExists(atPath: tmpSocketPath) {
+            failures.append("Direct CLI socket was not removed by owning providerB.stopCLIAutomationServer() at \(tmpSocketPath)")
+        }
+        #else
+        cliSocketOwnershipStatus = "na"
+        #endif
+
+        if !failures.isEmpty {
+            for failure in failures {
+                fputs("SELF-TEST FAIL: \(failure)\n", stderr)
+            }
+            return 1
+        }
+
         launchAtLoginController.refresh()
         let loginItemStatus = launchAtLoginController.status
         let expectedAX = DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel)
         let expectedCLI = DistributionPolicy.isSupported(.cliAutomation, in: channel)
-        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true axSupported=\(expectedAX) cliSupported=\(expectedCLI) loginItemStatus=\(loginItemStatus)")
+        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true hotkeysSync=true trayNormalized=true cliSocketOwnership=\(cliSocketOwnershipStatus) axSupported=\(expectedAX) cliSupported=\(expectedCLI) loginItemStatus=\(loginItemStatus)")
         return 0
     }
+}
+
+@MainActor
+private final class SelfTestCapabilityProvider: DistributionCapabilityProvider {
+    let channel: DistributionChannel
+    var isAccessibilityGranted: Bool { false }
+
+    init(channel: DistributionChannel) {
+        self.channel = channel
+    }
+
+    func requestAccessibilityPrompt() {}
+    func detectElementHierarchy(at screenPoint: DisplayPoint) -> [DetectedElementBounds] { [] }
+    func startHotCornerMonitoring(
+        bindings: [HotCornerPosition: HotCornerAction],
+        onTrigger: @escaping @MainActor (HotCornerAction) -> Void
+    ) {}
+    func stopHotCornerMonitoring() {}
+    func startCLIAutomationServer(onCommand: @escaping @MainActor (IncomingCLICommand) async -> String) {}
+    func stopCLIAutomationServer() {}
 }
 
 private struct ObservedSettingsHost: View {

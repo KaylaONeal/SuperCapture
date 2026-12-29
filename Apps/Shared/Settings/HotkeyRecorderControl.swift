@@ -15,8 +15,11 @@ public struct HotkeyRecorderControl: View {
 
     @Environment(\.controlActiveState) private var controlActiveState
     @StateObject private var keyMonitor = LocalKeyMonitorHolder()
+    @State private var hostWindowBox = WeakNSWindowBox()
     @State private var isHovered = false
     @State private var isClearHovered = false
+
+    private var hostWindow: NSWindow? { hostWindowBox.window }
 
     private static let escapeKeyCode: UInt32 = 53
     private static let deleteKeyCode: UInt32 = 51
@@ -100,6 +103,10 @@ public struct HotkeyRecorderControl: View {
                     .allowsHitTesting(false)
             }
         }
+        .background(
+            WindowAnchorRepresentable(box: hostWindowBox)
+                .allowsHitTesting(false)
+        )
         .onAppear {
             if isRecording {
                 installKeyMonitor()
@@ -169,8 +176,14 @@ public struct HotkeyRecorderControl: View {
     }
 
     private func installKeyMonitor() {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        keyMonitor.start { event in
+        let targetWindow = hostWindow ?? NSApp.keyWindow
+        targetWindow?.makeFirstResponder(nil)
+        keyMonitor.start(
+            window: targetWindow,
+            onCancel: {
+                onCancelRecording()
+            }
+        ) { event in
             handleKeyDown(event)
         }
     }
@@ -178,6 +191,8 @@ public struct HotkeyRecorderControl: View {
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard isRecording else { return event }
         if event.window?.firstResponder is NSTextView {
+            keyMonitor.stop()
+            onCancelRecording()
             return event
         }
         if event.isARepeat {
@@ -241,33 +256,147 @@ public struct HotkeyRecorderControl: View {
 }
 
 @MainActor
+private final class WeakNSWindowBox {
+    weak var window: NSWindow?
+}
+
+private final class WindowAnchorNSView: NSView {
+    var onWindowChange: (@MainActor (NSWindow?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?(window)
+    }
+}
+
+private struct WindowAnchorRepresentable: NSViewRepresentable {
+    let box: WeakNSWindowBox
+
+    func makeNSView(context: Context) -> WindowAnchorNSView {
+        let view = WindowAnchorNSView(frame: .zero)
+        view.onWindowChange = { [box] window in
+            box.window = window
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowAnchorNSView, context: Context) {
+        nsView.onWindowChange = { [box] window in
+            box.window = window
+        }
+        box.window = nsView.window
+    }
+}
+
+@MainActor
 private final class LocalKeyMonitorHolder: ObservableObject {
     private nonisolated(unsafe) var monitor: Any?
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+    private weak var targetWindow: NSWindow?
+    private var onCancel: (() -> Void)?
 
     deinit {
-        if let monitor {
-            nonisolated(unsafe) let captured = monitor
+        let capturedMonitor = monitor
+        let capturedObservers = observers
+        if capturedMonitor != nil || !capturedObservers.isEmpty {
+            nonisolated(unsafe) let monitorToRemove = capturedMonitor
+            nonisolated(unsafe) let observersToRemove = capturedObservers
             if Thread.isMainThread {
-                NSEvent.removeMonitor(captured)
+                if let monitorToRemove {
+                    NSEvent.removeMonitor(monitorToRemove)
+                }
+                for observer in observersToRemove {
+                    NotificationCenter.default.removeObserver(observer)
+                }
             } else {
                 DispatchQueue.main.async {
-                    NSEvent.removeMonitor(captured)
+                    if let monitorToRemove {
+                        NSEvent.removeMonitor(monitorToRemove)
+                    }
+                    for observer in observersToRemove {
+                        NotificationCenter.default.removeObserver(observer)
+                    }
                 }
             }
         }
     }
 
-    func start(handler: @escaping @MainActor (NSEvent) -> NSEvent?) {
+    func start(
+        window: NSWindow?,
+        onCancel: @escaping () -> Void,
+        handler: @escaping @MainActor (NSEvent) -> NSEvent?
+    ) {
         stop()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            handler(event)
+        targetWindow = window
+        guard let window else { return }
+        self.onCancel = onCancel
+
+        let center = NotificationCenter.default
+        let resignObserver = center.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cancelIfActive()
+            }
+        }
+
+        let closeObserver = center.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cancelIfActive()
+            }
+        }
+
+        let textObserver = center.addObserver(
+            forName: NSText.didBeginEditingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            nonisolated(unsafe) let sender = notification.object
+            MainActor.assumeIsolated {
+                guard let self,
+                      let targetWindow = self.targetWindow,
+                      (sender as? NSView)?.window === targetWindow else {
+                    return
+                }
+                self.cancelIfActive()
+            }
+        }
+
+        observers = [resignObserver, closeObserver, textObserver]
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  let targetWindow = self.targetWindow,
+                  event.window === targetWindow else {
+                return event
+            }
+            return handler(event)
         }
     }
 
     func stop() {
+        onCancel = nil
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        if !observers.isEmpty {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+        targetWindow = nil
+    }
+
+    private func cancelIfActive() {
+        let cancel = onCancel
+        stop()
+        cancel?()
     }
 }

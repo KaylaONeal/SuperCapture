@@ -5,7 +5,14 @@ import SuperCaptureCore
 @MainActor
 public final class PreferencesStore: ObservableObject {
     @Published public var preferences: AppPreferences {
-        didSet { persist() }
+        didSet {
+            let reachable = preferences.trayMouseBindings.ensuringMenuReachable
+            if preferences.trayMouseBindings != reachable {
+                preferences.trayMouseBindings = reachable
+                return
+            }
+            persist()
+        }
     }
 
     private let defaultsKey = "io.github.kaylaoneal.SuperCapture.preferences.v1"
@@ -14,7 +21,8 @@ public final class PreferencesStore: ObservableObject {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: defaultsKey),
-           let decoded = try? JSONDecoder().decode(AppPreferences.self, from: data) {
+           var decoded = try? JSONDecoder().decode(AppPreferences.self, from: data) {
+            decoded.trayMouseBindings = decoded.trayMouseBindings.ensuringMenuReachable
             self.preferences = decoded
         } else {
             self.preferences = AppPreferences()

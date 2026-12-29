@@ -22,6 +22,9 @@ public final class CarbonHotkeyManager: ObservableObject {
     private var isSuspendedForFrontmostApp = false
     private var isSuspendedForRecording = false
 
+    public var activeConfiguredHotkeys: [HotkeyAction: KeyCombo] { configuredHotkeys }
+    public var registeredHotkeys: [HotkeyAction: KeyCombo] { router.registeredHotkeys }
+
     private static let signature: OSType = 0x5343_4150
 
     public init() {

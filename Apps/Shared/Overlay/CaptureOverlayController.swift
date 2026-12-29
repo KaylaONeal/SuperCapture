@@ -565,7 +565,8 @@ private final class CaptureOverlayViewModel: ObservableObject {
             let regions = (try? await analyzer.detectSensitiveRegions(in: base)) ?? []
             guard let self else { return }
             self.isAutoRedacting = false
-            guard !regions.isEmpty, var editor = self.inlineEditor else {
+            guard var editor = self.inlineEditor else { return }
+            guard !regions.isEmpty else {
                 self.autoRedactStatus = "No sensitive text found"
                 return
             }
@@ -1457,6 +1458,7 @@ private final class CaptureOverlayViewModel: ObservableObject {
         inlineGestureState = .idle
         selectedNodeIDs.removeAll()
         textDraft = nil
+        autoRedactStatus = nil
         lastMoveRenderDelta = .zero
     }
 

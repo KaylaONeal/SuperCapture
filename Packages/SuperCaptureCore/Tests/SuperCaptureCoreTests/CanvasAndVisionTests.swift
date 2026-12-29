@@ -889,4 +889,74 @@ struct CanvasAndVisionTests {
         #expect(wbDoc.presentation.whiteboardMode == .transparent)
         #expect(wbDoc.logicalSize == DisplaySize(width: 800, height: 500))
     }
+
+    @Test("CanvasPresentation.layoutMetrics matches rendered Backdrop + Shadow + Window Chrome content origin at Retina 2x")
+    func presentationLayoutMetricsMatchesRenderedBackdropAndShadowOrigin() throws {
+        let contentLogicalSize = DisplaySize(width: 120, height: 100)
+        let pixelWidth = 240
+        let pixelHeight = 200
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let ctx = try #require(
+            CGContext(
+                data: nil,
+                width: pixelWidth,
+                height: pixelHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: pixelWidth * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        let pureBlue = ManagedColor(red: 0.0, green: 0.0, blue: 1.0, alpha: 1.0, gamut: .displayP3)
+        let brightGreen = ManagedColor(red: 0.0, green: 1.0, blue: 0.0, alpha: 1.0, gamut: .displayP3)
+        ctx.setFillColor(pureBlue.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        ctx.setFillColor(brightGreen.cgColor)
+        ctx.fill(CGRect(x: 0, y: pixelHeight - 4, width: 4, height: 4))
+        let baseImage = try #require(ctx.makeImage())
+
+        let presentation = CanvasPresentation(
+            cornerRadius: 12,
+            shadow: ShadowSpec(isEnabled: true, padding: 48),
+            backdrop: BackdropSpec(isEnabled: true, preset: .cobaltDusk, padding: 44, showWindowChrome: true)
+        )
+        let metrics = presentation.layoutMetrics
+        #expect(metrics.outerPadding == 48)
+        #expect(metrics.windowChromeHeight == 28)
+        #expect(metrics.contentOriginOffset == DisplayPoint(x: 48, y: 76))
+
+        let expectedLogicalTotal = metrics.totalLogicalSize(for: contentLogicalSize)
+        #expect(expectedLogicalTotal == DisplaySize(width: 216, height: 224))
+
+        let doc = makeDocument(
+            width: contentLogicalSize.width,
+            height: contentLogicalSize.height,
+            scale: .retina2x,
+            gamut: .displayP3,
+            presentation: presentation
+        )
+        let rendered = try renderer.render(baseImage: baseImage, document: doc, forExport: true)
+        #expect(rendered.width == Int((expectedLogicalTotal.width * 2).rounded()))
+        #expect(rendered.height == Int((expectedLogicalTotal.height * 2).rounded()))
+
+        let expectedOriginPixel = try #require(
+            renderer.samplePixelColor(in: rendered, at: PixelPoint(x: 96, y: 152), gamut: .displayP3)
+        )
+        #expect(expectedOriginPixel.green > 0.9 && expectedOriginPixel.red < 0.1 && expectedOriginPixel.blue < 0.1)
+
+        let driftedPixel = try #require(
+            renderer.samplePixelColor(in: rendered, at: PixelPoint(x: 184, y: 240), gamut: .displayP3)
+        )
+        #expect(driftedPixel.blue > 0.9 && driftedPixel.green < 0.1)
+
+        let chromeBarAboveOrigin = try #require(
+            renderer.samplePixelColor(in: rendered, at: PixelPoint(x: 96, y: 151), gamut: .displayP3)
+        )
+        #expect(chromeBarAboveOrigin.green < 0.3)
+
+        let backdropLeftOfOrigin = try #require(
+            renderer.samplePixelColor(in: rendered, at: PixelPoint(x: 95, y: 152), gamut: .displayP3)
+        )
+        #expect(backdropLeftOfOrigin.green < 0.6)
+    }
 }

@@ -1001,7 +1001,8 @@ internal struct CaptureInlineOptionsBarView: View {
     }
 
     private var brushShapeStrip: some View {
-        let currentShape = styleState.brushShape(for: activeTool)
+        let rawShape = styleState.brushShape(for: activeTool)
+        let currentShape: RegionBrushShape = (activeTool == .spotlight && rawShape == .freehand) ? .rectangle : rawShape
         let options: [(RegionBrushShape, String, String)] = activeTool == .spotlight
             ? [
                 (.rectangle, "rectangle", "Rect"),

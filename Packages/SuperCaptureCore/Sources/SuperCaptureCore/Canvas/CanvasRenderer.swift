@@ -1082,10 +1082,9 @@ public struct CanvasRenderer: Sendable {
         colorSpace: CGColorSpace
     ) throws -> CGImage {
         let backdropEnabled = presentation.backdrop.isEnabled
-        let shadowPadPx = presentation.shadow.isEnabled ? Int((presentation.shadow.padding * scale).rounded()) : 0
-        let backdropPadPx = backdropEnabled ? Int((presentation.backdrop.padding * scale).rounded()) : 0
-        let padPx = max(shadowPadPx, backdropPadPx)
-        let chromeBarPx = (backdropEnabled && presentation.backdrop.showWindowChrome) ? Int((28.0 * scale).rounded()) : 0
+        let metrics = presentation.layoutMetrics
+        let padPx = Int((metrics.outerPadding * scale).rounded())
+        let chromeBarPx = Int((metrics.windowChromeHeight * scale).rounded())
         let cornerPx = CGFloat(max(presentation.cornerRadius, backdropEnabled ? 12.0 : 0) * scale)
         let rawBorderPx = presentation.border.isEnabled ? CGFloat(presentation.border.width * scale) : 0
 
