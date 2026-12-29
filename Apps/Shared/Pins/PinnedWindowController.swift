@@ -47,6 +47,11 @@ public struct PinWindowCallbacks: Sendable {
 
 @MainActor
 public final class PinnedWindowController {
+    private struct ActiveMoveSession {
+        let leadPinID: UUID
+        let startOrigins: [UUID: DisplayPoint]
+    }
+
     private let renderer: CanvasRenderer
     private let sendToAppBundleIDs: [String]
     private let callbacks: PinWindowCallbacks
@@ -54,6 +59,8 @@ public final class PinnedWindowController {
     private var entries: [UUID: PinWindowEntry] = [:]
     private var lastVisibleOrder: [UUID] = []
     private var activePopover: NSPopover?
+    private var activeMoveSession: ActiveMoveSession?
+    private var isDeferringPanelSync = false
 
     public init(
         renderer: CanvasRenderer,
@@ -67,6 +74,9 @@ public final class PinnedWindowController {
 
     public func sync(with state: PinWorkspaceState) {
         latestState = state
+        if isDeferringPanelSync {
+            return
+        }
         let validIDs = Set(state.pins.map(\.id))
 
         for id in Array(entries.keys) where !validIDs.contains(id) {
@@ -93,6 +103,7 @@ public final class PinnedWindowController {
     public func closeAll() {
         activePopover?.close()
         activePopover = nil
+        activeMoveSession = nil
         lastVisibleOrder = []
         for id in Array(entries.keys) {
             closeEntry(id: id)
@@ -101,8 +112,13 @@ public final class PinnedWindowController {
 
     private func closeEntry(id: UUID) {
         guard let entry = entries.removeValue(forKey: id) else { return }
+        entry.hostingView.cancelActiveGesture()
+        if activeMoveSession?.leadPinID == id {
+            activeMoveSession = nil
+        }
         entry.panel.delegate = nil
         entry.panel.onScrollWheel = nil
+        entry.panel.onMagnify = nil
         entry.panel.onKeyDownEvent = nil
         entry.panel.orderOut(nil)
         entry.panel.close()
@@ -114,7 +130,8 @@ public final class PinnedWindowController {
             contentRect: initialRect,
             level: pin.isTopmost ? .floating : .normal,
             isOpaque: false,
-            canBecomeKeyWindow: true
+            canBecomeKeyWindow: true,
+            isResizable: false
         )
         panel.minSize = NSSize(width: 44, height: 44)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -125,6 +142,12 @@ public final class PinnedWindowController {
             onDispatch: { [weak self] action in
                 self?.callbacks.onAction(action)
             },
+            onToggleThumbnail: { [weak self] id in
+                self?.toggleThumbnail(pinID: id)
+            },
+            onResetZoom: { [weak self] id in
+                self?.applyZoom(pinID: id, nextZoom: 1.0, exitThumbnailIfNeeded: true)
+            },
             onClose: { [weak self] id in
                 self?.callbacks.onAction(.removePins([id]))
             }
@@ -134,10 +157,28 @@ public final class PinnedWindowController {
         hostingView.autoresizingMask = [.width, .height]
         hostingView.frame = NSRect(origin: .zero, size: initialRect.size)
         hostingView.onDoubleClick = { [weak self] in
-            self?.handleDoubleClick(pinID: pin.id)
+            self?.toggleThumbnail(pinID: pin.id)
         }
         hostingView.onCommandClick = { [weak self] in
             self?.callbacks.onAction(.togglePinSelection(pin.id))
+        }
+        hostingView.onBeginMove = { [weak self] in
+            self?.beginMove(leadPinID: pin.id)
+        }
+        hostingView.onUpdateMove = { [weak self] delta in
+            self?.updateMove(leadPinID: pin.id, delta: delta)
+        }
+        hostingView.onEndMove = { [weak self] delta in
+            self?.endMove(leadPinID: pin.id, delta: delta)
+        }
+        hostingView.onCancelMove = { [weak self] in
+            self?.cancelMove(leadPinID: pin.id)
+        }
+        hostingView.onLiveResize = { [weak self] rect in
+            self?.applyLiveResize(pinID: pin.id, rect: rect)
+        }
+        hostingView.onEndResize = { [weak self] newFrame in
+            self?.handleUserResize(pinID: pin.id, newFrame: newFrame)
         }
         hostingView.onContextMenu = { [weak self, weak hostingView] in
             guard let self, let hostingView else { return nil }
@@ -158,12 +199,18 @@ public final class PinnedWindowController {
             },
             onResized: { [weak self] newFrame in
                 self?.handleUserResize(pinID: pin.id, newFrame: newFrame)
+            },
+            onResignKey: { [weak hostingView] in
+                hostingView?.cancelActiveGesture()
             }
         )
         panel.delegate = delegate
 
         panel.onScrollWheel = { [weak self] event in
             self?.handleScrollWheel(pinID: pin.id, event: event) ?? false
+        }
+        panel.onMagnify = { [weak self] event in
+            self?.handleMagnify(pinID: pin.id, event: event) ?? false
         }
         panel.onKeyDownEvent = { [weak self] event in
             self?.handleKeyDown(pinID: pin.id, event: event) ?? false
@@ -193,6 +240,12 @@ public final class PinnedWindowController {
         entry.model.isSelected = state.selectedPinIDs.contains(pin.id)
         entry.model.isSolo = state.activeSoloPinID == pin.id
 
+        let previousResizable = entry.hostingView.canResizeFromCorner
+        entry.hostingView.currentPin = pin
+        if previousResizable != entry.hostingView.canResizeFromCorner {
+            entry.panel.invalidateCursorRects(for: entry.hostingView)
+        }
+
         entry.panel.alphaValue = CGFloat(pin.opacity)
         entry.panel.setTopmost(pin.isTopmost)
         entry.panel.ignoresMouseEvents = pin.isClickThrough
@@ -216,20 +269,37 @@ public final class PinnedWindowController {
     }
 
     private func panelFrame(for pin: PinItem) -> NSRect {
+        let size = clampedDisplaySize(for: pin)
+        return NSRect(x: pin.frame.origin.x, y: pin.frame.origin.y, width: size.width, height: size.height)
+    }
+
+    private func clampedDisplaySize(for pin: PinItem) -> DisplaySize {
         let base = pin.effectiveDisplaySize
-        let swapAxes = isQuarterTurnSwapped(pin)
-        let rawWidth = swapAxes ? base.height : base.width
-        let rawHeight = swapAxes ? base.width : base.height
-        let width = max(44, rawWidth)
-        let height = max(44, rawHeight)
-        return NSRect(x: pin.frame.origin.x, y: pin.frame.origin.y, width: width, height: height)
+        return DisplaySize(width: max(44, base.width), height: max(44, base.height))
     }
 
     private func isQuarterTurnSwapped(_ pin: PinItem) -> Bool {
-        guard case .image = pin.content, case .none = pin.thumbnailMode else {
+        guard case .none = pin.thumbnailMode else {
             return false
         }
         return pin.rotationQuarterTurns % 2 != 0
+    }
+
+    private func visibleScreenRect(for panel: NSWindow?) -> PointRect? {
+        if let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first {
+            return PointRect(screen.visibleFrame)
+        }
+        return nil
+    }
+
+    private func performBatchedActions(_ body: () -> Void) {
+        let wasDeferring = isDeferringPanelSync
+        isDeferringPanelSync = true
+        body()
+        isDeferringPanelSync = wasDeferring
+        if !wasDeferring {
+            sync(with: latestState)
+        }
     }
 
     private func framesApproximatelyEqual(_ lhs: NSRect, _ rhs: NSRect) -> Bool {
@@ -275,13 +345,127 @@ public final class PinnedWindowController {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    private func handleDoubleClick(pinID: UUID) {
+    private func beginMove(leadPinID: UUID) {
+        let targets = targetPinIDs(for: leadPinID)
+        var origins: [UUID: DisplayPoint] = [:]
+        for id in targets {
+            if let pin = latestState.pin(id: id) {
+                origins[id] = pin.frame.origin
+            } else if let entry = entries[id] {
+                origins[id] = DisplayPoint(entry.panel.frame.origin)
+            }
+        }
+        activeMoveSession = ActiveMoveSession(leadPinID: leadPinID, startOrigins: origins)
+    }
+
+    private func updateMove(leadPinID: UUID, delta: DisplayPoint) {
+        guard delta.x.isFinite, delta.y.isFinite else { return }
+        if activeMoveSession?.leadPinID != leadPinID {
+            beginMove(leadPinID: leadPinID)
+        }
+        guard let session = activeMoveSession else { return }
+        for (id, startOrigin) in session.startOrigins {
+            guard let entry = entries[id] else { continue }
+            let nextOrigin = NSPoint(x: startOrigin.x + delta.x, y: startOrigin.y + delta.y)
+            entry.windowDelegate.isSyncingFrame = true
+            entry.panel.setFrameOrigin(nextOrigin)
+            entry.windowDelegate.isSyncingFrame = false
+        }
+    }
+
+    private func endMove(leadPinID: UUID, delta: DisplayPoint) {
+        guard let session = activeMoveSession, session.leadPinID == leadPinID else { return }
+        activeMoveSession = nil
+        guard delta.x.isFinite, delta.y.isFinite else {
+            sync(with: latestState)
+            return
+        }
+        for (id, startOrigin) in session.startOrigins {
+            guard let entry = entries[id] else { continue }
+            let nextOrigin = NSPoint(x: startOrigin.x + delta.x, y: startOrigin.y + delta.y)
+            entry.windowDelegate.isSyncingFrame = true
+            entry.panel.setFrameOrigin(nextOrigin)
+            entry.windowDelegate.isSyncingFrame = false
+        }
+        callbacks.onAction(.movePinsBy(ids: Set(session.startOrigins.keys), delta: delta))
+    }
+
+    private func cancelMove(leadPinID: UUID) {
+        guard activeMoveSession?.leadPinID == leadPinID else { return }
+        activeMoveSession = nil
+        sync(with: latestState)
+    }
+
+    private func applyLiveResize(pinID: UUID, rect: PointRect) {
+        guard let entry = entries[pinID] else { return }
+        let target = NSRect(
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: max(44, rect.size.width),
+            height: max(44, rect.size.height)
+        )
+        entry.windowDelegate.isSyncingFrame = true
+        entry.panel.setFrame(target, display: true)
+        entry.windowDelegate.isSyncingFrame = false
+    }
+
+    private func toggleThumbnail(pinID: UUID) {
         guard let pin = latestState.pin(id: pinID) else { return }
+        let nextMode: PinThumbnailMode
         switch pin.thumbnailMode {
         case .none:
-            callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .fixed(DisplaySize(width: 120, height: 120))))
+            nextMode = .fixed(DisplaySize(width: 120, height: 120))
         case .fixed, .free:
-            callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
+            nextMode = .none
+        }
+        applyThumbnailMode(for: [pinID], mode: nextMode)
+    }
+
+    private func applyThumbnailMode(for pinIDs: Set<UUID>, mode: PinThumbnailMode) {
+        performBatchedActions {
+            for id in pinIDs {
+                guard let pin = latestState.pin(id: id) else { continue }
+                let currentSize = clampedDisplaySize(for: pin)
+                let currentFrame = PointRect(origin: pin.frame.origin, size: currentSize)
+                var nextPin = pin
+                nextPin.thumbnailMode = mode
+                let nextSize = clampedDisplaySize(for: nextPin)
+                let anchored = PinGeometry.framePreservingTopLeft(
+                    currentFrame: currentFrame,
+                    newSize: nextSize,
+                    clampTo: visibleScreenRect(for: entries[id]?.panel)
+                )
+                callbacks.onAction(.movePin(id: id, origin: anchored.origin))
+            }
+            callbacks.onAction(.setThumbnailMode(ids: pinIDs, mode: mode))
+        }
+    }
+
+    private func applyZoom(pinID: UUID, nextZoom: Double, exitThumbnailIfNeeded: Bool) {
+        guard let pin = latestState.pin(id: pinID) else { return }
+        let clampedZoom = min(max(nextZoom.isFinite ? nextZoom : 1.0, PinItem.minZoom), PinItem.maxZoom)
+        let currentSize = clampedDisplaySize(for: pin)
+        let currentFrame = PointRect(origin: pin.frame.origin, size: currentSize)
+
+        var nextPin = pin
+        let shouldExitThumbnail = exitThumbnailIfNeeded && pin.thumbnailMode != .none
+        if shouldExitThumbnail {
+            nextPin.thumbnailMode = .none
+        }
+        nextPin.zoom = clampedZoom
+        let nextSize = clampedDisplaySize(for: nextPin)
+        let centered = PinGeometry.framePreservingCenter(
+            currentFrame: currentFrame,
+            newSize: nextSize,
+            clampTo: visibleScreenRect(for: entries[pinID]?.panel)
+        )
+
+        performBatchedActions {
+            if shouldExitThumbnail {
+                callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
+            }
+            callbacks.onAction(.movePin(id: pinID, origin: centered.origin))
+            callbacks.onAction(.setZoom(id: pinID, zoom: clampedZoom))
         }
     }
 
@@ -313,38 +497,51 @@ public final class PinnedWindowController {
             factor = deltaY > 0 ? 1.1 : (1.0 / 1.1)
         }
 
-        if case .none = pin.thumbnailMode {
-            callbacks.onAction(.setZoom(id: pinID, zoom: pin.zoom * factor))
-        } else {
-            callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
-            callbacks.onAction(.setZoom(id: pinID, zoom: pin.zoom * factor))
-        }
+        applyZoom(pinID: pinID, nextZoom: pin.zoom * factor, exitThumbnailIfNeeded: true)
+        return true
+    }
+
+    private func handleMagnify(pinID: UUID, event: NSEvent) -> Bool {
+        guard let pin = latestState.pin(id: pinID) else { return false }
+        let factor = max(0.75, min(1.25, 1.0 + Double(event.magnification)))
+        guard abs(factor - 1.0) > 0.0001 else { return false }
+        applyZoom(pinID: pinID, nextZoom: pin.zoom * factor, exitThumbnailIfNeeded: true)
         return true
     }
 
     private func handleUserResize(pinID: UUID, newFrame: NSRect) {
         guard let pin = latestState.pin(id: pinID) else { return }
         let newOrigin = DisplayPoint(x: newFrame.origin.x, y: newFrame.origin.y)
-        if abs(newOrigin.x - pin.frame.origin.x) >= 0.5 || abs(newOrigin.y - pin.frame.origin.y) >= 0.5 {
-            callbacks.onAction(.movePin(id: pinID, origin: newOrigin))
-        }
-
         let width = max(44, Double(newFrame.size.width))
         let height = max(44, Double(newFrame.size.height))
 
-        switch pin.thumbnailMode {
-        case .none:
-            let swapped = isQuarterTurnSwapped(pin)
-            let unrotatedWidth = swapped ? height : width
-            let unrotatedHeight = swapped ? width : height
-            let safeZoom = max(pin.zoom, PinItem.minZoom)
-            let unzoomed = DisplaySize(
-                width: max(44, unrotatedWidth / safeZoom),
-                height: max(44, unrotatedHeight / safeZoom)
-            )
-            callbacks.onAction(.resizePin(id: pinID, size: unzoomed))
-        case .fixed, .free:
-            callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .free(DisplaySize(width: width, height: height))))
+        performBatchedActions {
+            if abs(newOrigin.x - pin.frame.origin.x) >= 0.5 || abs(newOrigin.y - pin.frame.origin.y) >= 0.5 {
+                callbacks.onAction(.movePin(id: pinID, origin: newOrigin))
+            }
+
+            switch pin.thumbnailMode {
+            case .none:
+                if pin.cropRect != nil {
+                    let safeZoom = max(pin.zoom, PinItem.minZoom)
+                    let baseWidth = pin.effectiveDisplaySize.width / safeZoom
+                    if baseWidth > 0 {
+                        callbacks.onAction(.setZoom(id: pinID, zoom: width / baseWidth))
+                    }
+                } else {
+                    let swapped = isQuarterTurnSwapped(pin)
+                    let unrotatedWidth = swapped ? height : width
+                    let unrotatedHeight = swapped ? width : height
+                    let safeZoom = max(pin.zoom, PinItem.minZoom)
+                    let unzoomed = DisplaySize(
+                        width: max(1, unrotatedWidth / safeZoom),
+                        height: max(1, unrotatedHeight / safeZoom)
+                    )
+                    callbacks.onAction(.resizePin(id: pinID, size: unzoomed))
+                }
+            case .fixed, .free:
+                callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .free(DisplaySize(width: width, height: height))))
+            }
         }
     }
 
@@ -354,9 +551,10 @@ public final class PinnedWindowController {
             return false
         }
         guard let pin = latestState.pin(id: pinID) else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let lowerChars = event.charactersIgnoringModifiers?.lowercased()
 
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
+        if flags == .command, lowerChars == "c" {
             switch pin.content {
             case .image:
                 callbacks.onCopyImage(pin)
@@ -369,9 +567,41 @@ public final class PinnedWindowController {
             }
             return true
         }
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+        if flags == .command, lowerChars == "w" {
             callbacks.onAction(.removePins(targetPinIDs(for: pinID)))
             return true
+        }
+        if (flags.isEmpty && event.keyCode == 49) || (flags == .command && lowerChars == "m") {
+            toggleThumbnail(pinID: pinID)
+            return true
+        }
+        if flags == .command, lowerChars == "0" {
+            applyZoom(pinID: pinID, nextZoom: 1.0, exitThumbnailIfNeeded: true)
+            return true
+        }
+        if flags == .command, (lowerChars == "-" || event.keyCode == 27) {
+            applyZoom(pinID: pinID, nextZoom: pin.zoom / 1.15, exitThumbnailIfNeeded: true)
+            return true
+        }
+        if (flags == .command || flags == [.command, .shift]),
+           (lowerChars == "=" || lowerChars == "+" || event.keyCode == 24) {
+            applyZoom(pinID: pinID, nextZoom: pin.zoom * 1.15, exitThumbnailIfNeeded: true)
+            return true
+        }
+        if flags.isEmpty || flags == .shift {
+            let step: Double = flags == .shift ? 10.0 : 1.0
+            let delta: DisplayPoint?
+            switch event.keyCode {
+            case 123: delta = DisplayPoint(x: -step, y: 0)
+            case 124: delta = DisplayPoint(x: step, y: 0)
+            case 125: delta = DisplayPoint(x: 0, y: -step)
+            case 126: delta = DisplayPoint(x: 0, y: step)
+            default: delta = nil
+            }
+            if let delta {
+                callbacks.onAction(.movePinsBy(ids: targetPinIDs(for: pinID), delta: delta))
+                return true
+            }
         }
         if event.keyCode == 53 {
             if latestState.activeSoloPinID == pinID {
@@ -410,10 +640,7 @@ public final class PinnedWindowController {
         for preset in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0] {
             let percent = Int((preset * 100).rounded())
             let item = makeMenuItem(title: "\(percent)%") { [weak self] in
-                if pin.thumbnailMode != .none {
-                    self?.callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
-                }
-                self?.callbacks.onAction(.setZoom(id: pinID, zoom: preset))
+                self?.applyZoom(pinID: pinID, nextZoom: preset, exitThumbnailIfNeeded: true)
             }
             if case .none = pin.thumbnailMode, abs(pin.zoom - preset) < 0.01 {
                 item.state = .on
@@ -486,7 +713,7 @@ public final class PinnedWindowController {
 
         let thumbnailMenu = NSMenu()
         let fixedThumb = makeMenuItem(title: "Fixed Thumbnail (120 × 120)") { [weak self] in
-            self?.callbacks.onAction(.setThumbnailMode(ids: targets, mode: .fixed(DisplaySize(width: 120, height: 120))))
+            self?.applyThumbnailMode(for: targets, mode: .fixed(DisplaySize(width: 120, height: 120)))
         }
         if case .fixed = pin.thumbnailMode { fixedThumb.state = .on }
         thumbnailMenu.addItem(fixedThumb)
@@ -498,13 +725,13 @@ public final class PinnedWindowController {
             } else {
                 currentSize = DisplaySize(width: 220, height: 160)
             }
-            self?.callbacks.onAction(.setThumbnailMode(ids: targets, mode: .free(currentSize)))
+            self?.applyThumbnailMode(for: targets, mode: .free(currentSize))
         }
         if case .free = pin.thumbnailMode { freeThumb.state = .on }
         thumbnailMenu.addItem(freeThumb)
 
         let restoreFull = makeMenuItem(title: "Restore Full Size") { [weak self] in
-            self?.callbacks.onAction(.setThumbnailMode(ids: targets, mode: .none))
+            self?.applyThumbnailMode(for: targets, mode: .none)
         }
         if case .none = pin.thumbnailMode { restoreFull.state = .on }
         thumbnailMenu.addItem(restoreFull)
@@ -711,20 +938,23 @@ public final class PinnedWindowController {
             initialHeight: pin.effectiveDisplaySize.height,
             initialZoomPercent: pin.zoom * 100.0,
             onApplyZoom: { [weak self, weak popover] zoomPercent in
-                guard let self else { return }
-                if pin.thumbnailMode != .none {
-                    self.callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
-                }
-                self.callbacks.onAction(.setZoom(id: pinID, zoom: zoomPercent / 100.0))
+                self?.applyZoom(pinID: pinID, nextZoom: zoomPercent / 100.0, exitThumbnailIfNeeded: true)
                 popover?.close()
             },
             onApplySize: { [weak self, weak popover] width, height in
-                guard let self else { return }
-                if pin.thumbnailMode != .none {
-                    self.callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
+                guard let self, let latestPin = self.latestState.pin(id: pinID) else { return }
+                let swapped = latestPin.rotationQuarterTurns % 2 != 0
+                let baseSize = DisplaySize(
+                    width: swapped ? height : width,
+                    height: swapped ? width : height
+                )
+                self.performBatchedActions {
+                    if latestPin.thumbnailMode != .none {
+                        self.callbacks.onAction(.setThumbnailMode(ids: [pinID], mode: .none))
+                    }
+                    self.callbacks.onAction(.resizePin(id: pinID, size: baseSize))
+                    self.callbacks.onAction(.setZoom(id: pinID, zoom: 1.0))
                 }
-                self.callbacks.onAction(.resizePin(id: pinID, size: DisplaySize(width: width, height: height)))
-                self.callbacks.onAction(.setZoom(id: pinID, zoom: 1.0))
                 popover?.close()
             },
             onCancel: { [weak popover] in
@@ -743,6 +973,180 @@ public final class PinnedWindowController {
         item.target = closureTarget
         item.representedObject = closureTarget
         return item
+    }
+
+    public static func runRuntimeSelfTest(renderer: CanvasRenderer) -> [String] {
+        @MainActor
+        final class SelfTestBox {
+            var state = PinWorkspaceState()
+            var controller: PinnedWindowController?
+        }
+
+        let box = SelfTestBox()
+        let dispatch: @MainActor (PinWorkspaceAction) -> Void = { action in
+            PinWorkspaceReducer.reduce(&box.state, action: action)
+            box.controller?.sync(with: box.state)
+        }
+
+        let controller = PinnedWindowController(
+            renderer: renderer,
+            sendToAppBundleIDs: [],
+            callbacks: PinWindowCallbacks(
+                onAction: dispatch,
+                onReEdit: { _ in },
+                onCopyImage: { _ in },
+                onCopyAsFile: { _ in },
+                onSave: { _ in },
+                onShare: { _, _ in },
+                onSendToApp: { _, _ in },
+                onOCR: { _ in },
+                onQR: { _ in },
+                onRefreshWindowPin: { _ in },
+                onDropWebOrImagePayload: { _, _, _ in }
+            )
+        )
+        box.controller = controller
+        defer { controller.closeAll() }
+
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let startWidth = 400.0
+        let startHeight = 300.0
+        let startX = Double(visible.minX) + min(200, max(20, (Double(visible.width) - startWidth - 100) / 2))
+        let startY = Double(visible.minY) + min(200, max(20, (Double(visible.height) - startHeight - 100) / 2))
+
+        let doc = AnnotationDocument(
+            logicalSize: DisplaySize(width: startWidth, height: startHeight),
+            scaleFactor: .standard,
+            colorGamut: .displayP3,
+            sourceMetadata: CaptureSourceMetadata(
+                captureKind: .region,
+                sourceRect: PointRect(x: 0, y: 0, width: startWidth, height: startHeight)
+            ),
+            presentation: CanvasPresentation(whiteboardMode: .opaque(.studioCobalt))
+        )
+        let pngData: Data
+        if let rendered = try? renderer.render(baseImage: nil, document: doc, forExport: false),
+           let encoded = try? renderer.encode(rendered, format: .png, quality: 1.0) {
+            pngData = encoded
+        } else {
+            pngData = Data([0x89, 0x50, 0x4E, 0x47])
+        }
+
+        let pin = PinItem(
+            groupID: box.state.defaultGroupID,
+            content: .image(
+                imageData: pngData,
+                logicalSize: DisplaySize(width: startWidth, height: startHeight),
+                scaleFactor: .standard,
+                colorGamut: .displayP3,
+                nodes: [],
+                presentation: CanvasPresentation()
+            ),
+            frame: PointRect(x: startX, y: startY, width: startWidth, height: startHeight)
+        )
+        dispatch(.addPin(pin))
+
+        guard let entry = controller.entries[pin.id] else {
+            return ["Pin interaction self-test failed to materialize panel"]
+        }
+
+        let panel = entry.panel
+        let host = entry.hostingView
+        var failures: [String] = []
+        var syntheticScreenPoint = NSPoint.zero
+        host.screenPointProvider = { _, _ in syntheticScreenPoint }
+
+        func approx(_ lhs: Double, _ rhs: Double, tolerance: Double = 1.0) -> Bool {
+            abs(lhs - rhs) <= tolerance
+        }
+
+        func sendMouse(
+            _ type: NSEvent.EventType,
+            windowPoint: NSPoint,
+            screenPoint: NSPoint,
+            clickCount: Int = 1,
+            modifiers: NSEvent.ModifierFlags = []
+        ) {
+            syntheticScreenPoint = screenPoint
+            guard let event = NSEvent.mouseEvent(
+                with: type,
+                location: windowPoint,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: clickCount,
+                pressure: type == .leftMouseUp ? 0 : 1
+            ) else {
+                failures.append("Failed to construct synthetic NSEvent \(type.rawValue)")
+                return
+            }
+            panel.sendEvent(event)
+        }
+
+        if !host.acceptsFirstMouse(for: nil) {
+            failures.append("PinHostingView.acceptsFirstMouse(for: nil) returned false")
+        }
+
+        let dragStartScreen = NSPoint(x: startX + 120, y: startY + 120)
+        let dragEndScreen = NSPoint(x: startX + 180, y: startY + 160)
+        sendMouse(.leftMouseDown, windowPoint: NSPoint(x: 120, y: 120), screenPoint: dragStartScreen)
+        sendMouse(.leftMouseDragged, windowPoint: NSPoint(x: 120, y: 120), screenPoint: dragEndScreen)
+        sendMouse(.leftMouseUp, windowPoint: NSPoint(x: 120, y: 120), screenPoint: dragEndScreen)
+
+        let movedX = startX + 60
+        let movedY = startY + 40
+        let movedStateOrigin = box.state.pin(id: pin.id)?.frame.origin
+        if !approx(Double(panel.frame.origin.x), movedX)
+            || !approx(Double(panel.frame.origin.y), movedY)
+            || movedStateOrigin.map({ !approx($0.x, movedX) || !approx($0.y, movedY) }) ?? true {
+            failures.append("Pin drag-to-move failed: expected (\(movedX), \(movedY)), panel=\(panel.frame.origin), state=\(String(describing: movedStateOrigin))")
+        }
+
+        let topBeforeCollapse = Double(panel.frame.maxY)
+        sendMouse(.leftMouseDown, windowPoint: NSPoint(x: 120, y: 120), screenPoint: NSPoint(x: movedX + 120, y: movedY + 120), clickCount: 2)
+        sendMouse(.leftMouseUp, windowPoint: NSPoint(x: 120, y: 120), screenPoint: NSPoint(x: movedX + 120, y: movedY + 120), clickCount: 2)
+
+        let expectedThumbMode = PinThumbnailMode.fixed(DisplaySize(width: 120, height: 120))
+        if box.state.pin(id: pin.id)?.thumbnailMode != expectedThumbMode
+            || !approx(Double(panel.frame.size.width), 120)
+            || !approx(Double(panel.frame.size.height), 120)
+            || !approx(Double(panel.frame.maxY), topBeforeCollapse) {
+            failures.append("Pin double-click collapse failed: mode=\(String(describing: box.state.pin(id: pin.id)?.thumbnailMode)), frame=\(panel.frame), expectedMaxY=\(topBeforeCollapse)")
+        }
+
+        sendMouse(.leftMouseDown, windowPoint: NSPoint(x: 60, y: 60), screenPoint: NSPoint(x: movedX + 60, y: topBeforeCollapse - 60), clickCount: 2)
+        sendMouse(.leftMouseUp, windowPoint: NSPoint(x: 60, y: 60), screenPoint: NSPoint(x: movedX + 60, y: topBeforeCollapse - 60), clickCount: 2)
+
+        if box.state.pin(id: pin.id)?.thumbnailMode != PinThumbnailMode.none
+            || !approx(Double(panel.frame.size.width), startWidth)
+            || !approx(Double(panel.frame.size.height), startHeight)
+            || !approx(Double(panel.frame.origin.x), movedX)
+            || !approx(Double(panel.frame.origin.y), movedY) {
+            failures.append("Pin double-click expand failed: mode=\(String(describing: box.state.pin(id: pin.id)?.thumbnailMode)), frame=\(panel.frame), expectedOrigin=(\(movedX), \(movedY))")
+        }
+
+        let topBeforeResize = Double(panel.frame.maxY)
+        let resizeStartScreen = NSPoint(x: movedX + 392, y: movedY + 8)
+        let resizeEndScreen = NSPoint(x: movedX + 312, y: movedY + 68)
+        sendMouse(.leftMouseDown, windowPoint: NSPoint(x: 392, y: 8), screenPoint: resizeStartScreen)
+        sendMouse(.leftMouseDragged, windowPoint: NSPoint(x: 312, y: 68), screenPoint: resizeEndScreen)
+        sendMouse(.leftMouseUp, windowPoint: NSPoint(x: 312, y: 68), screenPoint: resizeEndScreen)
+
+        if !approx(Double(panel.frame.size.width), 320)
+            || !approx(Double(panel.frame.size.height), 240)
+            || !approx(Double(panel.frame.maxY), topBeforeResize) {
+            failures.append("Pin bottom-right corner resize failed: frame=\(panel.frame), expectedSize=(320, 240), expectedMaxY=\(topBeforeResize)")
+        }
+
+        dispatch(.rotate90(ids: [pin.id], clockwise: true))
+        if !approx(Double(panel.frame.size.width), 240)
+            || !approx(Double(panel.frame.size.height), 320) {
+            failures.append("Pin 90-degree rotation geometry failed: expectedSize=(240, 320), actual=\(panel.frame.size)")
+        }
+
+        return failures
     }
 }
 
@@ -789,13 +1193,16 @@ private final class PinWindowDelegate: NSObject, NSWindowDelegate {
     var isSyncingFrame = false
     private let onMoved: @MainActor (DisplayPoint) -> Void
     private let onResized: @MainActor (NSRect) -> Void
+    private let onResignKey: @MainActor () -> Void
 
     init(
         onMoved: @escaping @MainActor (DisplayPoint) -> Void,
-        onResized: @escaping @MainActor (NSRect) -> Void
+        onResized: @escaping @MainActor (NSRect) -> Void,
+        onResignKey: @escaping @MainActor () -> Void
     ) {
         self.onMoved = onMoved
         self.onResized = onResized
+        self.onResignKey = onResignKey
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -806,6 +1213,10 @@ private final class PinWindowDelegate: NSObject, NSWindowDelegate {
     func windowDidEndLiveResize(_ notification: Notification) {
         guard !isSyncingFrame, let window = notification.object as? NSWindow else { return }
         onResized(window.frame)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        onResignKey()
     }
 }
 
@@ -827,13 +1238,50 @@ private final class PinWindowViewModel {
 
 @MainActor
 private final class PinHostingView: NSHostingView<PinWindowContentView> {
+    private enum ActivePointerGesture {
+        case idle
+        case pendingMove(startScreen: NSPoint, startWindowOrigin: NSPoint)
+        case moving(startScreen: NSPoint, startWindowOrigin: NSPoint)
+        case resizing(startScreen: NSPoint, startFrame: NSRect, lockAspectRatio: Bool)
+    }
+
+    var currentPin: PinItem
+    var screenPointProvider: @MainActor (NSEvent, NSWindow) -> NSPoint = { _, _ in NSEvent.mouseLocation }
     var onDoubleClick: (@MainActor () -> Void)?
     var onCommandClick: (@MainActor () -> Void)?
+    var onBeginMove: (@MainActor () -> Void)?
+    var onUpdateMove: (@MainActor (DisplayPoint) -> Void)?
+    var onEndMove: (@MainActor (DisplayPoint) -> Void)?
+    var onCancelMove: (@MainActor () -> Void)?
+    var onLiveResize: (@MainActor (PointRect) -> Void)?
+    var onEndResize: (@MainActor (NSRect) -> Void)?
     var onContextMenu: (@MainActor () -> NSMenu?)?
     var onDragHighlightChanged: (@MainActor (Bool) -> Void)?
     var onDropPayload: (@MainActor (String?, String?, Data?) -> Void)?
 
+    private var activeGesture: ActivePointerGesture = .idle
+    private var hasPushedCursor = false
+
+    var canResizeFromCorner: Bool {
+        guard !currentPin.isClickThrough else { return false }
+        if currentPin.thumbnailMode != .none {
+            return true
+        }
+        if case .image = currentPin.content {
+            return true
+        }
+        return false
+    }
+
+    private var isAspectLockedResize: Bool {
+        if case .image = currentPin.content, case .none = currentPin.thumbnailMode {
+            return true
+        }
+        return false
+    }
+
     required init(rootView: PinWindowContentView) {
+        self.currentPin = rootView.model.pin
         super.init(rootView: rootView)
         registerForDraggedTypes([.png, .tiff, .fileURL, .URL, .html, .string])
     }
@@ -843,35 +1291,243 @@ private final class PinHostingView: NSHostingView<PinWindowContentView> {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override var mouseDownCanMoveWindow: Bool {
+        false
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard canResizeFromCorner else { return }
+        let handleRect = NSRect(
+            x: max(0, bounds.width - 20),
+            y: isFlipped ? max(0, bounds.height - 20) : 0,
+            width: min(20, bounds.width),
+            height: min(20, bounds.height)
+        )
+        addCursorRect(handleRect, cursor: Self.resizeCursor())
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         onContextMenu?()
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) {
+        cancelActiveGesture()
+        let localPoint = bottomOriginPoint(for: event)
+        let hit = hitView(for: event)
+        let interactiveHit = isInteractiveControlHit(localPoint, hitView: hit)
+
+        if event.modifierFlags.contains(.command), !interactiveHit {
             onCommandClick?()
             return
         }
-        if event.clickCount == 2 {
-            let localPoint = convert(event.locationInWindow, from: nil)
-            let hit = hitTest(localPoint)
-            if !isInteractiveTextView(hit) {
-                onDoubleClick?()
-                return
-            }
+        if isInTopRightActionCluster(localPoint) || interactiveHit {
+            super.mouseDown(with: event)
+            return
         }
+        guard let window else {
+            super.mouseDown(with: event)
+            return
+        }
+
+        let screenPoint = screenPointProvider(event, window)
+        if isInBottomRightResizeHandle(localPoint) {
+            let lockAspect = !event.modifierFlags.contains(.shift) && isAspectLockedResize
+            activeGesture = .resizing(
+                startScreen: screenPoint,
+                startFrame: window.frame,
+                lockAspectRatio: lockAspect
+            )
+            pushGestureCursor(Self.resizeCursor())
+            return
+        }
+        if event.clickCount == 2 {
+            onDoubleClick?()
+            return
+        }
+
+        activeGesture = .pendingMove(
+            startScreen: screenPoint,
+            startWindowOrigin: window.frame.origin
+        )
         super.mouseDown(with: event)
     }
 
-    private func isInteractiveTextView(_ view: NSView?) -> Bool {
-        var current = view
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else {
+            super.mouseDragged(with: event)
+            return
+        }
+        switch activeGesture {
+        case .idle:
+            super.mouseDragged(with: event)
+
+        case let .pendingMove(startScreen, startWindowOrigin):
+            let current = screenPointProvider(event, window)
+            let dx = Double(current.x - startScreen.x)
+            let dy = Double(current.y - startScreen.y)
+            guard hypot(dx, dy) >= 3.0 else {
+                super.mouseDragged(with: event)
+                return
+            }
+            activeGesture = .moving(startScreen: startScreen, startWindowOrigin: startWindowOrigin)
+            pushGestureCursor(.closedHand)
+            onBeginMove?()
+            onUpdateMove?(DisplayPoint(x: dx, y: dy))
+
+        case let .moving(startScreen, _):
+            let current = screenPointProvider(event, window)
+            let dx = Double(current.x - startScreen.x)
+            let dy = Double(current.y - startScreen.y)
+            onUpdateMove?(DisplayPoint(x: dx, y: dy))
+
+        case let .resizing(startScreen, startFrame, lockAspectRatio):
+            let current = screenPointProvider(event, window)
+            let dx = Double(current.x - startScreen.x)
+            let dy = Double(current.y - startScreen.y)
+            let startRect = PointRect(startFrame)
+            let nextSize = PinGeometry.resizedDisplaySize(
+                startSize: startRect.size,
+                deltaX: dx,
+                deltaY: dy,
+                lockAspectRatio: lockAspectRatio,
+                minDimension: 44
+            )
+            let nextRect = PinGeometry.framePreservingTopLeft(
+                currentFrame: startRect,
+                newSize: nextSize
+            )
+            onLiveResize?(nextRect)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        switch activeGesture {
+        case .idle:
+            super.mouseUp(with: event)
+
+        case .pendingMove:
+            activeGesture = .idle
+            super.mouseUp(with: event)
+
+        case let .moving(startScreen, _):
+            popGestureCursorIfNeeded()
+            activeGesture = .idle
+            let finalDelta: DisplayPoint
+            if let window {
+                let current = screenPointProvider(event, window)
+                finalDelta = DisplayPoint(
+                    x: Double(current.x - startScreen.x),
+                    y: Double(current.y - startScreen.y)
+                )
+            } else {
+                finalDelta = .zero
+            }
+            onEndMove?(finalDelta)
+
+        case .resizing:
+            popGestureCursorIfNeeded()
+            activeGesture = .idle
+            if let window {
+                onEndResize?(window.frame)
+            }
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        cancelActiveGesture()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cancelActiveGesture()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func cancelActiveGesture() {
+        let prior = activeGesture
+        activeGesture = .idle
+        popGestureCursorIfNeeded()
+        switch prior {
+        case .idle, .pendingMove:
+            break
+        case .moving:
+            onCancelMove?()
+        case .resizing:
+            if let window {
+                onEndResize?(window.frame)
+            }
+        }
+    }
+
+    private func bottomOriginPoint(for event: NSEvent) -> NSPoint {
+        let point = convert(event.locationInWindow, from: nil)
+        return isFlipped ? NSPoint(x: point.x, y: bounds.height - point.y) : point
+    }
+
+    private func hitView(for event: NSEvent) -> NSView? {
+        let superviewPoint = superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        return hitTest(superviewPoint)
+    }
+
+    private func isInTopRightActionCluster(_ localPoint: NSPoint) -> Bool {
+        localPoint.x >= bounds.width - 60 && localPoint.y >= bounds.height - 34
+    }
+
+    private func isInBottomRightResizeHandle(_ localPoint: NSPoint) -> Bool {
+        guard canResizeFromCorner else { return false }
+        return localPoint.x >= bounds.width - 20 && localPoint.y <= 20
+    }
+
+    private func isInteractiveControlHit(_ localPoint: NSPoint, hitView: NSView?) -> Bool {
+        var current = hitView
         while let node = current, node !== self {
-            if node is NSTextView || node is NSTextField {
+            if node is NSTextView || node is NSTextField || node is NSScroller || node is NSButton {
                 return true
             }
             current = node.superview
         }
+        if case .none = currentPin.thumbnailMode {
+            switch currentPin.content {
+            case .colorCard:
+                if localPoint.y < 118 {
+                    return true
+                }
+            case .textCard:
+                if localPoint.y < 38 {
+                    return true
+                }
+            case .image:
+                break
+            }
+        }
         return false
+    }
+
+    private func pushGestureCursor(_ cursor: NSCursor) {
+        if hasPushedCursor {
+            NSCursor.pop()
+        }
+        cursor.push()
+        hasPushedCursor = true
+    }
+
+    private func popGestureCursorIfNeeded() {
+        guard hasPushedCursor else { return }
+        NSCursor.pop()
+        hasPushedCursor = false
+    }
+
+    private static func resizeCursor() -> NSCursor {
+        if #available(macOS 15.0, *) {
+            return NSCursor.frameResize(position: .bottomRight, directions: .all)
+        }
+        return .crosshair
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -939,12 +1595,24 @@ private final class PinHostingView: NSHostingView<PinWindowContentView> {
 private struct PinWindowContentView: View {
     let model: PinWindowViewModel
     let onDispatch: @MainActor (PinWorkspaceAction) -> Void
+    let onToggleThumbnail: @MainActor (UUID) -> Void
+    let onResetZoom: @MainActor (UUID) -> Void
     let onClose: @MainActor (UUID) -> Void
 
     @State private var isHovering = false
 
     private var isThumbnail: Bool {
         model.pin.thumbnailMode != .none
+    }
+
+    private var showsResizeGrip: Bool {
+        if isThumbnail {
+            return true
+        }
+        if case .image = model.pin.content {
+            return true
+        }
+        return false
     }
 
     var body: some View {
@@ -1039,14 +1707,20 @@ private struct PinWindowContentView: View {
     }
 
     private var hoverChrome: some View {
-        VStack {
+        VStack(spacing: 0) {
             HStack(spacing: 5) {
                 if model.isSolo {
                     pillBadge("Solo", tint: StudioTheme.amber)
                 } else if isThumbnail {
                     pillBadge("Thumb", tint: StudioTheme.cobalt)
                 } else if abs(model.pin.zoom - 1.0) >= 0.02 {
-                    pillBadge("\(Int((model.pin.zoom * 100).rounded()))%", tint: StudioTheme.obsidianElevated)
+                    Button {
+                        onResetZoom(model.pin.id)
+                    } label: {
+                        pillBadge("\(Int((model.pin.zoom * 100).rounded()))%", tint: StudioTheme.obsidianElevated)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset Zoom to 100% (⌘0)")
                 }
 
                 if model.pin.opacity < 0.98 {
@@ -1055,21 +1729,45 @@ private struct PinWindowContentView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    onClose(model.pin.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .studioFloatingChrome(cornerRadius: 10, darkroomBacked: true, interactive: true)
+                HStack(spacing: 4) {
+                    Button {
+                        onToggleThumbnail(model.pin.id)
+                    } label: {
+                        Image(systemName: isThumbnail ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 20, height: 20)
+                            .studioFloatingChrome(cornerRadius: 10, darkroomBacked: true, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isThumbnail ? "Expand Pin (Double-Click / ⌘M)" : "Collapse to Thumbnail (Double-Click / ⌘M)")
+
+                    Button {
+                        onClose(model.pin.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 20, height: 20)
+                            .studioFloatingChrome(cornerRadius: 10, darkroomBacked: true, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Pin (⌘W)")
                 }
-                .buttonStyle(.plain)
-                .help("Close Pin (⌘W)")
             }
             .padding(6)
 
-            Spacer()
+            Spacer(minLength: 0)
+
+            if showsResizeGrip {
+                HStack {
+                    Spacer(minLength: 0)
+                    PinResizeGripView()
+                        .frame(width: 16, height: 16)
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .transition(.opacity)
     }
@@ -1082,6 +1780,19 @@ private struct PinWindowContentView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(tint.opacity(0.92), in: Capsule())
+    }
+
+    private struct PinResizeGripView: View {
+        var body: some View {
+            Path { path in
+                path.move(to: CGPoint(x: 13, y: 5))
+                path.addLine(to: CGPoint(x: 5, y: 13))
+                path.move(to: CGPoint(x: 13, y: 9.5))
+                path.addLine(to: CGPoint(x: 9.5, y: 13))
+            }
+            .stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            .shadow(color: .black.opacity(0.55), radius: 1.5, x: 0, y: 0.5)
+        }
     }
 
     @ViewBuilder

@@ -4,17 +4,23 @@ import SuperCaptureCore
 @MainActor
 public final class NonActivatingOverlayPanel: NSPanel {
     public var onScrollWheel: ((NSEvent) -> Bool)?
+    public var onMagnify: ((NSEvent) -> Bool)?
     public var onKeyDownEvent: ((NSEvent) -> Bool)?
 
     public init(
         contentRect: NSRect,
         level: NSWindow.Level = .floating,
         isOpaque: Bool = false,
-        canBecomeKeyWindow: Bool = true
+        canBecomeKeyWindow: Bool = true,
+        isResizable: Bool = false
     ) {
+        var mask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+        if isResizable {
+            mask.insert(.resizable)
+        }
         super.init(
             contentRect: contentRect,
-            styleMask: [.borderless, .nonactivatingPanel, .resizable],
+            styleMask: mask,
             backing: .buffered,
             defer: false
         )
@@ -45,6 +51,13 @@ public final class NonActivatingOverlayPanel: NSPanel {
             return
         }
         super.scrollWheel(with: event)
+    }
+
+    public override func magnify(with event: NSEvent) {
+        if let onMagnify, onMagnify(event) {
+            return
+        }
+        super.magnify(with: event)
     }
 
     public override func keyDown(with event: NSEvent) {

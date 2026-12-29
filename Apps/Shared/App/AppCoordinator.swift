@@ -1977,6 +1977,7 @@ public final class AppCoordinator: ObservableObject {
         pinnedWindowController.closeAll()
 
         var failures: [String] = []
+        failures.append(contentsOf: PinnedWindowController.runRuntimeSelfTest(renderer: renderer))
 
         let suiteName = "io.github.kaylaoneal.SuperCapture.selftest.\(UUID().uuidString)"
         let ephemeralDefaults = UserDefaults(suiteName: suiteName) ?? UserDefaults()
@@ -2055,7 +2056,7 @@ public final class AppCoordinator: ObservableObject {
         let loginItemStatus = launchAtLoginController.status
         let expectedAX = DistributionPolicy.isSupported(.accessibilityElementHierarchy, in: channel)
         let expectedCLI = DistributionPolicy.isSupported(.cliAutomation, in: channel)
-        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true hotkeysSync=true trayNormalized=true cliSocketOwnership=\(cliSocketOwnershipStatus) axSupported=\(expectedAX) cliSupported=\(expectedCLI) loginItemStatus=\(loginItemStatus)")
+        print("SELF-TEST PASS [\(channel.displayName)] sandboxExpected=\(expectedSandbox) sandboxContainerActive=\(sandboxFlag) rendered=\(rendered.width)x\(rendered.height) pngBytes=\(pngData.count) qrDecoded=true pinInteraction=true hotkeysSync=true trayNormalized=true cliSocketOwnership=\(cliSocketOwnershipStatus) axSupported=\(expectedAX) cliSupported=\(expectedCLI) loginItemStatus=\(loginItemStatus)")
         return 0
     }
 }
