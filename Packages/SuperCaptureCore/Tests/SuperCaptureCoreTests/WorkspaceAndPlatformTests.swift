@@ -149,6 +149,147 @@ struct PinWorkspaceTests {
         PinWorkspaceReducer.reduce(&state, action: .clearSelection)
         #expect(state.selectedPinIDs.isEmpty)
     }
+
+    @Test("movePinsBy translates only matching pins atomically and ignores NaN or infinite deltas")
+    func movePinsByDeltaAndValidation() {
+        var state = PinWorkspaceState()
+        let pinA = makeImagePin(groupID: state.defaultGroupID, origin: DisplayPoint(x: 100, y: 200))
+        let pinB = makeImagePin(groupID: state.defaultGroupID, origin: DisplayPoint(x: 350, y: 120))
+        let pinC = makeImagePin(groupID: state.defaultGroupID, origin: DisplayPoint(x: 50, y: 60))
+
+        PinWorkspaceReducer.reduce(&state, action: .addPin(pinA))
+        PinWorkspaceReducer.reduce(&state, action: .addPin(pinB))
+        PinWorkspaceReducer.reduce(&state, action: .addPin(pinC))
+
+        PinWorkspaceReducer.reduce(&state, action: .movePinsBy(ids: [pinA.id, pinB.id], delta: DisplayPoint(x: 45, y: -30)))
+        #expect(state.pin(id: pinA.id)?.frame.origin == DisplayPoint(x: 145, y: 170))
+        #expect(state.pin(id: pinB.id)?.frame.origin == DisplayPoint(x: 395, y: 90))
+        #expect(state.pin(id: pinC.id)?.frame.origin == DisplayPoint(x: 50, y: 60))
+
+        PinWorkspaceReducer.reduce(&state, action: .movePinsBy(ids: [pinA.id, pinB.id], delta: DisplayPoint(x: .nan, y: 20)))
+        PinWorkspaceReducer.reduce(&state, action: .movePinsBy(ids: [pinA.id], delta: DisplayPoint(x: 10, y: .infinity)))
+        PinWorkspaceReducer.reduce(&state, action: .movePinsBy(ids: [pinB.id], delta: DisplayPoint(x: -.infinity, y: 0)))
+        #expect(state.pin(id: pinA.id)?.frame.origin == DisplayPoint(x: 145, y: 170))
+        #expect(state.pin(id: pinB.id)?.frame.origin == DisplayPoint(x: 395, y: 90))
+    }
+
+    @Test("PinGeometry preserves top-left corner on collapse and expand and clamps to visible screen bounds")
+    func pinGeometryTopLeftAndVisibleClamping() {
+        let full = PointRect(x: 200, y: 200, width: 600, height: 400)
+        let collapsed = PinGeometry.framePreservingTopLeft(
+            currentFrame: full,
+            newSize: DisplaySize(width: 120, height: 120)
+        )
+        #expect(collapsed.origin == DisplayPoint(x: 200, y: 480))
+        #expect(collapsed.maxY == 600)
+        #expect(collapsed.size == DisplaySize(width: 120, height: 120))
+
+        let expanded = PinGeometry.framePreservingTopLeft(
+            currentFrame: collapsed,
+            newSize: DisplaySize(width: 600, height: 400)
+        )
+        #expect(expanded == full)
+
+        let visibleBounds = PointRect(x: 0, y: 25, width: 1440, height: 875)
+        let nearEdgeThumb = PointRect(x: 1300, y: 100, width: 120, height: 120)
+        let clampedExpand = PinGeometry.framePreservingTopLeft(
+            currentFrame: nearEdgeThumb,
+            newSize: DisplaySize(width: 600, height: 400),
+            clampTo: visibleBounds
+        )
+        #expect(clampedExpand.origin == DisplayPoint(x: 840, y: 25))
+        #expect(clampedExpand.maxX == 1440)
+        #expect(clampedExpand.minY == 25)
+        #expect(clampedExpand.size == DisplaySize(width: 600, height: 400))
+    }
+
+    @Test("PinGeometry preserves center point when zooming in and out")
+    func pinGeometryPreservesCenter() {
+        let base = PointRect(x: 200, y: 150, width: 400, height: 300)
+        let zoomedIn = PinGeometry.framePreservingCenter(
+            currentFrame: base,
+            newSize: DisplaySize(width: 600, height: 450)
+        )
+        #expect(zoomedIn == PointRect(x: 100, y: 75, width: 600, height: 450))
+        #expect(zoomedIn.midX == base.midX)
+        #expect(zoomedIn.midY == base.midY)
+
+        let zoomedOut = PinGeometry.framePreservingCenter(
+            currentFrame: zoomedIn,
+            newSize: DisplaySize(width: 200, height: 150)
+        )
+        #expect(zoomedOut == PointRect(x: 300, y: 225, width: 200, height: 150))
+        #expect(zoomedOut.midX == base.midX)
+        #expect(zoomedOut.midY == base.midY)
+
+        let bounds = PointRect(x: 0, y: 0, width: 800, height: 600)
+        let edgeBase = PointRect(x: 680, y: 480, width: 100, height: 100)
+        let clampedZoom = PinGeometry.framePreservingCenter(
+            currentFrame: edgeBase,
+            newSize: DisplaySize(width: 300, height: 300),
+            clampTo: bounds
+        )
+        #expect(clampedZoom == PointRect(x: 500, y: 300, width: 300, height: 300))
+    }
+
+    @Test("PinGeometry corner resize supports locked aspect ratio, minimum dimension floor, and unlocked free resize")
+    func pinGeometryCornerResize() {
+        let start = DisplaySize(width: 400, height: 300)
+
+        let lockedShrink = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: -80,
+            deltaY: 60,
+            lockAspectRatio: true
+        )
+        #expect(abs(lockedShrink.width - 320) < 0.0001)
+        #expect(abs(lockedShrink.height - 240) < 0.0001)
+
+        let lockedGrowX = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: 100,
+            deltaY: -10,
+            lockAspectRatio: true
+        )
+        #expect(abs(lockedGrowX.width - 500) < 0.0001)
+        #expect(abs(lockedGrowX.height - 375) < 0.0001)
+
+        let lockedGrowY = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: 10,
+            deltaY: -150,
+            lockAspectRatio: true
+        )
+        #expect(abs(lockedGrowY.width - 600) < 0.0001)
+        #expect(abs(lockedGrowY.height - 450) < 0.0001)
+
+        let lockedMin = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: -1000,
+            deltaY: 1000,
+            lockAspectRatio: true,
+            minDimension: 44
+        )
+        #expect(abs(lockedMin.height - 44) < 0.0001)
+        #expect(abs(lockedMin.width - (400.0 * 44.0 / 300.0)) < 0.0001)
+
+        let unlocked = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: 120,
+            deltaY: 50,
+            lockAspectRatio: false
+        )
+        #expect(unlocked == DisplaySize(width: 520, height: 250))
+
+        let unlockedMin = PinGeometry.resizedDisplaySize(
+            startSize: start,
+            deltaX: -900,
+            deltaY: 900,
+            lockAspectRatio: false,
+            minDimension: 44
+        )
+        #expect(unlockedMin == DisplaySize(width: 44, height: 44))
+    }
 }
 
 @Suite("Capture History Store")

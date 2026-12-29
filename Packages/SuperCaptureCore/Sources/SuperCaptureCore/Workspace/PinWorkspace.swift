@@ -240,6 +240,7 @@ public enum PinWorkspaceAction: Hashable, Sendable {
     case addPin(PinItem)
     case removePins(Set<UUID>)
     case movePin(id: UUID, origin: DisplayPoint)
+    case movePinsBy(ids: Set<UUID>, delta: DisplayPoint)
     case resizePin(id: UUID, size: DisplaySize)
     case setZoom(id: UUID, zoom: Double)
     case setOpacity(id: UUID, opacity: Double)
@@ -314,6 +315,15 @@ public enum PinWorkspaceReducer {
             guard origin.x.isFinite, origin.y.isFinite else { return }
             mutatePin(id, in: &state) { pin in
                 pin.frame.origin = origin
+            }
+
+        case let .movePinsBy(ids, delta):
+            guard delta.x.isFinite, delta.y.isFinite else { return }
+            mutatePins(ids, in: &state) { pin in
+                pin.frame.origin = DisplayPoint(
+                    x: pin.frame.origin.x + delta.x,
+                    y: pin.frame.origin.y + delta.y
+                )
             }
 
         case let .resizePin(id, size):
@@ -622,5 +632,82 @@ public enum PinWorkspaceReducer {
         let maxX = min(max(minX, rect.origin.x + rect.size.width), bounds.width)
         let maxY = min(max(minY, rect.origin.y + rect.size.height), bounds.height)
         return PixelRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+}
+
+public enum PinGeometry {
+    public static func framePreservingTopLeft(
+        currentFrame: PointRect,
+        newSize: DisplaySize,
+        clampTo visibleBounds: PointRect? = nil
+    ) -> PointRect {
+        let topY = currentFrame.origin.y + currentFrame.size.height
+        let rawOrigin = DisplayPoint(x: currentFrame.origin.x, y: topY - newSize.height)
+        let origin = clampedOrigin(rawOrigin, size: newSize, to: visibleBounds)
+        return PointRect(origin: origin, size: newSize)
+    }
+
+    public static func framePreservingCenter(
+        currentFrame: PointRect,
+        newSize: DisplaySize,
+        clampTo visibleBounds: PointRect? = nil
+    ) -> PointRect {
+        let centerX = currentFrame.origin.x + currentFrame.size.width / 2
+        let centerY = currentFrame.origin.y + currentFrame.size.height / 2
+        let rawOrigin = DisplayPoint(
+            x: centerX - newSize.width / 2,
+            y: centerY - newSize.height / 2
+        )
+        let origin = clampedOrigin(rawOrigin, size: newSize, to: visibleBounds)
+        return PointRect(origin: origin, size: newSize)
+    }
+
+    public static func resizedDisplaySize(
+        startSize: DisplaySize,
+        deltaX: Double,
+        deltaY: Double,
+        lockAspectRatio: Bool,
+        minDimension: Double = 44
+    ) -> DisplaySize {
+        let safeMin = minDimension.isFinite ? max(1, minDimension) : 44
+        let dx = deltaX.isFinite ? deltaX : 0
+        let dy = deltaY.isFinite ? deltaY : 0
+        let candidateW = startSize.width + dx
+        let candidateH = startSize.height - dy
+
+        if lockAspectRatio, startSize.width > 0, startSize.height > 0 {
+            let relX = abs(dx / startSize.width)
+            let relY = abs(-dy / startSize.height)
+            let chosenScale = relX >= relY
+                ? (candidateW / startSize.width)
+                : (candidateH / startSize.height)
+            let minScale = max(safeMin / startSize.width, safeMin / startSize.height)
+            let scale = max(minScale, chosenScale)
+            return DisplaySize(
+                width: startSize.width * scale,
+                height: startSize.height * scale
+            )
+        }
+
+        return DisplaySize(
+            width: max(safeMin, candidateW),
+            height: max(safeMin, candidateH)
+        )
+    }
+
+    private static func clampedOrigin(
+        _ origin: DisplayPoint,
+        size: DisplaySize,
+        to visibleBounds: PointRect?
+    ) -> DisplayPoint {
+        guard let bounds = visibleBounds, !bounds.isEmpty else {
+            return origin
+        }
+        let maxOriginX = max(bounds.minX, bounds.maxX - size.width)
+        let maxOriginY = max(bounds.minY, bounds.maxY - size.height)
+        return DisplayPoint(
+            x: min(max(origin.x, bounds.minX), maxOriginX),
+            y: min(max(origin.y, bounds.minY), maxOriginY)
+        )
     }
 }
